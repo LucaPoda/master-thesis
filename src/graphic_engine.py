@@ -1,9 +1,7 @@
-# graphic_engine.py
 from panda3d.core import loadPrcFileData
 loadPrcFileData("", "audio-library-name null")
 
 import numpy as np
-
 from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (
     WindowProperties, LColor, NodePath, Point3, Vec3,
@@ -20,12 +18,19 @@ class GraphicEngine(ShowBase):
             
         super().__init__()
         
+        # Variabili di stato per i Layer visivi
+        self.show_gt = True
+        self.show_perception = True
+        
         props = WindowProperties()
         props.setTitle(view_config["window_title"])
         if not headless:
             self.win.requestProperties(props)
             self.accept("mouse1", self.lock_mouse)
             self.accept("escape", self.unlock_mouse)
+            # Toggle visivi
+            self.accept("g", self.toggle_gt)
+            self.accept("p", self.toggle_perception)
             
         self.disableMouse()
         self.camLens.setFov(view_config["global_fov"])
@@ -49,6 +54,12 @@ class GraphicEngine(ShowBase):
         
         self.setup_fov_sensor(sensor_config)
         self.setup_fov_visual(sensor_config)
+
+    def toggle_gt(self):
+        self.show_gt = not self.show_gt
+        
+    def toggle_perception(self):
+        self.show_perception = not self.show_perception
 
     def setup_fov_sensor(self, sensor_config):
         """Spherical sensor for physical broad-phase collision detection. The radius is based on the max_range parameter."""
@@ -172,9 +183,17 @@ class GraphicEngine(ShowBase):
         self.camera.setPos(0, 0, 2)
 
         for obj_id, nodes in self.render_nodes.items():
+            ghost_node = nodes["ghost"]
             solid_node = nodes["solid"]
 
-            if obj_id in perceived_objects:
+            # Gestione Layer Ground Truth
+            if self.show_gt:
+                ghost_node.show()
+            else:
+                ghost_node.hide()
+
+            # Gestione Layer Percezione
+            if obj_id in perceived_objects and self.show_perception:
                 solid_node.show()
                 
                 # Extract the perceived data for the object (noisy perception)

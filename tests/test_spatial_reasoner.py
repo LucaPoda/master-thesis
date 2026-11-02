@@ -3,6 +3,7 @@ import numpy as np
 from spatial_reasoner import GroundTruthSpatialReasoner
 from core_types import PerceptionInput, SpatialRelation, AgentState
 from agent_state import GraphTracker
+from topological_filter import TopologicalBayesFilter
 
 @pytest.fixture
 def reasoner():
@@ -121,8 +122,8 @@ def test_egocentric_relations_change_with_agent_orientation(reasoner):
     assert SpatialRelation("A", "right", "B") in state_south.relations
     
     # Ensure they map to distinct topological nodes
-    tracker.update_state(state_north)
-    tracker.update_state(state_south)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_north)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_south)
     
     assert tracker.current_node_id == 2
-    assert len(tracker.nodes) == 2
+    assert len(tracker.node_states) == 2

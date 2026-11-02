@@ -2,6 +2,7 @@ import pytest
 import json
 from agent_state import GraphTracker
 from core_types import SemanticState, SpatialRelation
+from topological_filter import TopologicalBayesFilter
 
 @pytest.fixture
 def tracker():
@@ -9,47 +10,47 @@ def tracker():
 
 def test_initial_state(tracker):
     assert tracker.current_node_id is None
-    assert len(tracker.nodes) == 0
+    assert len(tracker.node_states) == 0
     assert len(tracker.edges) == 0
 
 def test_node_creation(tracker):
     state = SemanticState(visible_objects={"A", "B"})
-    changed = tracker.update_state(state)
+    changed = tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state)
     
     assert changed is True
     assert tracker.current_node_id == 1
-    assert len(tracker.nodes) == 1
+    assert len(tracker.node_states) == 1
 
 def test_state_idempotency(tracker):
-    # First state
+    # First state: discovery of Node 1
     state = SemanticState(visible_objects={"A"})
-    tracker.update_state(state)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state)
     
-    # Identical consecutive state update
-    changed = tracker.update_state(SemanticState(visible_objects={"A"}))
+    # Identical consecutive state update: agent stays at Node 1 with high confidence
+    changed = tracker.update_state({1: 1.0, TopologicalBayesFilter.NEW_NODE: 0.0}, SemanticState(visible_objects={"A"}))
     
     assert changed is False
     assert tracker.current_node_id == 1
-    assert len(tracker.nodes) == 1
+    assert len(tracker.node_states) == 1
     assert len(tracker.edges) == 0
 
 def test_transition_and_loops(tracker):
     state_A = SemanticState(visible_objects={"A"})
     state_B = SemanticState(visible_objects={"A", "B"})
     
-    tracker.update_state(state_A) # Enters Node 1
-    tracker.update_state(state_B) # Transitions to Node 2
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_A) # Enters Node 1
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_B) # Transitions to Node 2
     
     assert tracker.current_node_id == 2
-    assert len(tracker.nodes) == 2
+    assert len(tracker.node_states) == 2
     assert len(tracker.edges) == 1
     assert (1, 2) in tracker.edges or (2, 1) in tracker.edges
     
-    # Loop back to State A
-    tracker.update_state(SemanticState(visible_objects={"A"}))
+    # Loop back to State A with high confidence in Node 1
+    tracker.update_state({1: 0.9, TopologicalBayesFilter.NEW_NODE: 0.1}, SemanticState(visible_objects={"A"}))
     
     assert tracker.current_node_id == 1 # Re-visits Node 1
-    assert len(tracker.nodes) == 2      # No new node created
+    assert len(tracker.node_states) == 2      # No new node created
     assert len(tracker.edges) == 1      # No new edge created (1, 2) already exists
 
 def test_observer_callbacks(tracker):
@@ -59,19 +60,19 @@ def test_observer_callbacks(tracker):
         
     tracker.add_callback(dummy_callback)
     
-    tracker.update_state(SemanticState(visible_objects={"A"}))
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, SemanticState(visible_objects={"A"}))
     assert len(callback_calls) == 1
     
-    tracker.update_state(SemanticState(visible_objects={"A"})) # Idempotent update
+    tracker.update_state({1: 1.0}, SemanticState(visible_objects={"A"})) # Idempotent update
     assert len(callback_calls) == 1 # Should not fire callback
     
-    tracker.update_state(SemanticState(visible_objects={"B"})) # Transition
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, SemanticState(visible_objects={"B"})) # Transition
     assert len(callback_calls) == 2
 
 def test_serialization(tracker):
     rel = SpatialRelation("A", "near", "B")
     state = SemanticState(visible_objects={"A", "B"}, relations={rel})
-    tracker.update_state(state)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state)
     
     data = tracker.get_graph_data()
     
@@ -95,19 +96,19 @@ def test_different_relations_create_different_nodes(tracker):
         visible_objects={"A", "B"},
         relations={SpatialRelation("A", "left", "B")}
     )
-    tracker.update_state(state_1)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_1)
     
     state_2 = SemanticState(
         visible_objects={"A", "B"},
         relations={SpatialRelation("A", "right", "B")}
     )
-    tracker.update_state(state_2)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_2)
     
     # Assert they created two distinct nodes because the relations mutated the frozen key
     assert tracker.current_node_id == 2
-    assert len(tracker.nodes) == 2
+    assert len(tracker.node_states) == 2
     assert len(tracker.edges) == 1
-    assert (1, 2) in tracker.edges  # Verify directed edge
+    assert (1, 2) in tracker.edges  # Verify directed/undirected edge
 
 def test_relation_driven_loops(tracker):
     """Verify that alternating between two relational states loops correctly with undirected edges."""
@@ -120,12 +121,12 @@ def test_relation_driven_loops(tracker):
         relations={SpatialRelation("A", "right", "B")}
     )
     
-    tracker.update_state(state_left)  # Creates Node 1
-    tracker.update_state(state_right) # Creates Node 2 (Edge (1, 2))
-    tracker.update_state(state_left)  # Re-visits Node 1 (Reuses Edge (1, 2))
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_left)  # Creates Node 1
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_right) # Creates Node 2 (Edge (1, 2))
+    tracker.update_state({1: 0.9, TopologicalBayesFilter.NEW_NODE: 0.1}, state_left)  # Re-visits Node 1 (Reuses Edge (1, 2))
     
     assert tracker.current_node_id == 1
-    assert len(tracker.nodes) == 2
+    assert len(tracker.node_states) == 2
     assert len(tracker.edges) == 1
     
     # Verify the single undirected edge exists

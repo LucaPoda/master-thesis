@@ -1,17 +1,31 @@
-ema:
-  alpha: 0.3
-wls:
-  # Incertezza iniziale (P0) e rumore di misurazione (R) statico
-  p_init: 1.0
-  r_noise: 0.5
-kf:
-  # Aggiunge il rumore di processo (Q) per l'odometria
-  p_init: 1.0
-  r_noise: 0.5
-  q_noise: 0.0001
-ekf:
-  # Utilizza un rumore di misurazione dinamico basato sulla distanza (come nel sensore hardware)
-  p_init: 1.0
-  q_noise: 0.0001
-  base_r_std: 0.005
-  max_r_std: 0.30
+# ==============================================================================
+# Filter Configuration
+# ==============================================================================
+
+# Active Filter: Discrete Bayesian Filter for Pure Topological Semantic SLAM
+topological_bayes_filter:
+  new_node_prior: 0.1
+  stay_prob: 0.6
+  move_prob: 0.4
+  loop_closure_threshold: 0.70
+
+# ==============================================================================
+# Deprecated / Legacy Metric Filters
+# The following filters are metric/Cartesian and have been superseded by the 
+# metric-free Pure Topological Bayes Filter above. Kept only for historical reference.
+# ==============================================================================
+# legacy_metric_filters:
+#   ema:
+#     alpha: 0.3
+#   wls:
+#     p_init: 1.0
+#     r_noise: 0.5
+#   kf:
+#     p_init: 1.0
+#     r_noise: 0.5
+#     q_noise: 0.0001
+#   ekf:
+#     p_init: 1.0
+#     q_noise: 0.0001
+#     base_r_std: 0.005
+#     max_r_std: 0.30

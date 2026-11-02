@@ -2,6 +2,7 @@ import pytest
 from agent_state import GraphTracker
 from core_types import AgentState, SemanticState, PerceptionInput, SpatialRelation
 from spatial_reasoner import GroundTruthSpatialReasoner
+from topological_filter import TopologicalBayesFilter
 import numpy as np
 
 def test_empty_semantic_state():
@@ -10,7 +11,7 @@ def test_empty_semantic_state():
     
     # 1. Start with an empty state (e.g., looking at a blank wall)
     empty_state = SemanticState(visible_objects=set(), relations=set())
-    changed = tracker.update_state(empty_state)
+    changed = tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, empty_state)
     
     assert changed is True
     assert tracker.current_node_id == 1
@@ -23,18 +24,18 @@ def test_empty_semantic_state():
     
     # 2. Transition to a populated state
     populated_state = SemanticState(visible_objects={"A"})
-    tracker.update_state(populated_state)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, populated_state)
     
     assert tracker.current_node_id == 2
     assert len(tracker.edges) == 1
     assert (1, 2) in tracker.edges or (2, 1) in tracker.edges
     
-    # 3. Transition back to the empty state
-    changed_back = tracker.update_state(empty_state)
+    # 3. Transition back to the empty state (loop closure / re-visiting Node 1)
+    changed_back = tracker.update_state({1: 0.9, TopologicalBayesFilter.NEW_NODE: 0.1}, empty_state)
     
     assert changed_back is True
     assert tracker.current_node_id == 1
-    assert len(tracker.nodes) == 2  # No new nodes created
+    assert len(tracker.node_states) == 2  # No new nodes created
     assert len(tracker.edges) == 1  # Reused existing edge
 
 def test_single_object_no_relations():
@@ -74,7 +75,7 @@ def test_pipeline_integration_headless():
     semantic_state = reasoner.compute_relations(perceived_ids, inputs)
     
     # 3. Execute Tracker
-    tracker.update_state(semantic_state)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, semantic_state)
     
     # 4. Verify Pipeline Results via Serialization
     data = tracker.get_graph_data()
@@ -105,9 +106,9 @@ def test_topology_divergence_on_relations():
         relations={SpatialRelation("A", "on-top", "B")}
     )
     
-    tracker.update_state(state_1)
-    tracker.update_state(state_2)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_1)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_2)
     
     # Assert they created two distinct nodes because the relations mutated the frozen key
     assert tracker.current_node_id == 2
-    assert len(tracker.nodes) == 2
+    assert len(tracker.node_states) == 2
