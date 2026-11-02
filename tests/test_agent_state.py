@@ -1,3 +1,4 @@
+# tests/test_agent_state.py
 import pytest
 import json
 from agent_state import GraphTracker
@@ -131,3 +132,45 @@ def test_relation_driven_loops(tracker):
     
     # Verify the single undirected edge exists
     assert (1, 2) in tracker.edges
+
+def test_action_typed_edges(tracker):
+    """Verify edges record the action associated with the transition."""
+    state_1 = SemanticState(visible_objects={"A"})
+    state_2 = SemanticState(visible_objects={"B"})
+    
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_1)
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_2, action="FORWARD")
+    
+    assert tracker.current_node_id == 2
+    assert (1, 2, "FORWARD") in tracker.edges
+    assert (1, 2) in tracker.edges
+    
+    graph_data = tracker.get_graph_data()
+    assert len(graph_data["edges"]) == 1
+    edge_entry = graph_data["edges"][0]
+    assert edge_entry["from"] == 1
+    assert edge_entry["to"] == 2
+    assert edge_entry["action"] == "FORWARD"
+
+def test_dynamic_consensus_signature(tracker):
+    """Verify that transient noise is filtered out from the consensus state."""
+    # First visit to Node 1: sees object A and a noisy transient artifact
+    state_init = SemanticState(
+        visible_objects={"desk", "ghost_artifact"},
+        relations={SpatialRelation("desk", "near", "ghost_artifact")}
+    )
+    tracker.update_state({TopologicalBayesFilter.NEW_NODE: 1.0}, state_init)
+    assert tracker.current_node_id == 1
+    
+    # Subsequent 3 observations at Node 1: only "desk" is persistent
+    for _ in range(3):
+        tracker.update_state({1: 1.0}, SemanticState(visible_objects={"desk"}))
+        
+    consensus = tracker.get_consensus_state(1, threshold=0.3)
+    # Total visits = 4. "desk" count = 4 (100%), "ghost_artifact" count = 1 (25% < 30%)
+    assert "desk" in consensus.visible_objects
+    assert "ghost_artifact" not in consensus.visible_objects
+    assert len(consensus.relations) == 0
+    
+    # Synchronized node_states should also reflect consensus
+    assert "ghost_artifact" not in tracker.node_states[1].visible_objects

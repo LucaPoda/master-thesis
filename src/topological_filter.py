@@ -1,5 +1,8 @@
-from typing import Dict, List, Tuple
+# src/topological_filter.py
+from typing import Dict, List, Tuple, Optional, Any
 from core_types import SemanticState
+from action_model import Action, QualitativeActionModel, discretize_command
+from spatial_consistency import SpatialConsistencyValidator, is_relation_consistent
 
 class GraphSimilarityMetric:
     @staticmethod
@@ -32,6 +35,8 @@ class TopologicalBayesFilter:
     """
     A Discrete Bayesian Filter (HMM) maintaining a belief distribution 
     over the known topological nodes and a hypothetical NEW_NODE.
+    Supports action-conditioned motion models (Mor & Indelman 2023; Thrun et al. 2005)
+    and egocentric consistency gating (Freksa 1992).
     """
     NEW_NODE = -1
 
@@ -40,45 +45,107 @@ class TopologicalBayesFilter:
         self.new_node_prior = new_node_prior
         self.stay_prob = stay_prob
         self.move_prob = move_prob
+        self.validator = SpatialConsistencyValidator()
 
-    def predict(self, edges: List[Tuple[int, int]]):
+    def predict(
+        self,
+        edges_with_actions: List[Tuple[Any, ...]],
+        executed_action: Optional[str] = None
+    ):
         """
-        Prediction Step: Diffuses probability based on movement likelihoods.
-        Spreads belief to adjacent nodes and maintains a base probability for discovering a new node.
+        Prediction Step: Diffuses probability based on qualitative movement actions.
+        - If executed_action == 'STAY': stay probability is quasi-total (stay_prob = 0.95), no diffusion to neighbors.
+        - If executed_action != 'STAY':
+            - Outgoing edges matching executed_action receive the aligned share (0.8 of move_prob).
+            - Non-matching outgoing edges receive residual diffusion (0.2 of move_prob / len(other_neighbors)).
+            - If no matching edges exist in the action direction, transition flows naturally into NEW_NODE.
+        - If executed_action is None: falls back to uniform diffusion over all neighbors (backward compatibility).
         """
         new_belief = {self.NEW_NODE: self.new_node_prior}
         
-        # Build adjacency map
-        adjacency = {}
-        for edge in edges:
-            u, v = edge
-            adjacency.setdefault(u, []).append(v)
-            adjacency.setdefault(v, []).append(u)
+        if executed_action == Action.STAY.value or executed_action == "STAY":
+            stay_prob = 0.95
+            for node, prob in self.belief.items():
+                if node == self.NEW_NODE:
+                    continue
+                new_belief[node] = new_belief.get(node, 0.0) + (prob * stay_prob)
+                new_belief[self.NEW_NODE] += prob * (1.0 - stay_prob)
+            self._normalize(new_belief)
+            self.belief = new_belief
+            return
+
+        # Build adjacency maps: node -> list of (target_node, action)
+        adjacency: Dict[int, List[Tuple[int, Optional[str]]]] = {}
+        for edge in edges_with_actions:
+            if len(edge) >= 3:
+                u, v, act = edge[0], edge[1], edge[2]
+                adjacency.setdefault(u, []).append((v, act))
+            elif len(edge) == 2:
+                u, v = edge[0], edge[1]
+                adjacency.setdefault(u, []).append((v, None))
+                adjacency.setdefault(v, []).append((u, None))
 
         for node, prob in self.belief.items():
             if node == self.NEW_NODE:
                 continue
 
-            # Probability of staying in the current topological node
+            # Base probability of staying in current node during movement
             new_belief[node] = new_belief.get(node, 0.0) + (prob * self.stay_prob)
+            p_move = prob * self.move_prob
 
-            # Probability of transitioning to adjacent nodes
-            neighbors = adjacency.get(node, [])
-            if neighbors:
-                p_spread = (prob * self.move_prob) / len(neighbors)
-                for neighbor in neighbors:
+            outgoing = adjacency.get(node, [])
+            if not outgoing:
+                # Isolated node: movement transitions entirely into hypothesis NEW_NODE
+                new_belief[self.NEW_NODE] += p_move
+                continue
+
+            if executed_action is None:
+                # Legacy unconditioned diffusion across all neighbors
+                p_spread = p_move / len(outgoing)
+                for neighbor, _ in outgoing:
                     new_belief[neighbor] = new_belief.get(neighbor, 0.0) + p_spread
             else:
-                # If no neighbors, the move probability flows to the NEW_NODE hypothesis
-                new_belief[self.NEW_NODE] += (prob * self.move_prob)
+                congruent_neighbors = [target for target, act in outgoing if act == executed_action]
+                other_neighbors = [target for target, act in outgoing if act != executed_action]
+
+                if congruent_neighbors:
+                    p_congruent = 0.8 * p_move
+                    share = p_congruent / len(congruent_neighbors)
+                    for target in congruent_neighbors:
+                        new_belief[target] = new_belief.get(target, 0.0) + share
+
+                    p_other = 0.2 * p_move
+                    if other_neighbors:
+                        share_other = p_other / len(other_neighbors)
+                        for target in other_neighbors:
+                            new_belief[target] = new_belief.get(target, 0.0) + share_other
+                    else:
+                        new_belief[self.NEW_NODE] += p_other
+                else:
+                    # No congruent edges along action: major portion flows into NEW_NODE discovery
+                    if other_neighbors:
+                        p_other = 0.2 * p_move
+                        share_other = p_other / len(other_neighbors)
+                        for target in other_neighbors:
+                            new_belief[target] = new_belief.get(target, 0.0) + share_other
+                        new_belief[self.NEW_NODE] += 0.8 * p_move
+                    else:
+                        new_belief[self.NEW_NODE] += p_move
 
         self._normalize(new_belief)
         self.belief = new_belief
 
-    def update(self, observation: SemanticState, stored_states: Dict[int, SemanticState]) -> Dict[int, float]:
+    def update(
+        self,
+        observation: SemanticState,
+        stored_states: Dict[int, SemanticState],
+        previous_observation: Optional[SemanticState] = None,
+        executed_action: Optional[str] = None
+    ) -> Dict[int, float]:
         """
         Emission Step: Updates probabilities based on how well the current VLM 
-        observation matches the stored semantic signatures using Jaccard Similarity.
+        observation matches the stored semantic signatures using Jaccard Similarity,
+        gated by qualitative spatial consistency penalty kappa in (0, 1.0].
         """
         if not observation.visible_objects:
             return self.belief
@@ -94,6 +161,14 @@ class TopologicalBayesFilter:
                 self.belief[node_id] = self.belief.get(self.NEW_NODE, 1.0)
                 self.belief[self.NEW_NODE] = 0.0
                 
+        # Calculate consistency penalty factor kappa based on Freksa (1992)
+        inconsistencies = self.validator.count_inconsistencies(
+            previous_observation,
+            observation,
+            executed_action
+        )
+        kappa = self.validator.calculate_penalty(inconsistencies)
+
         new_belief = {}
         
         for node, prob in self.belief.items():
@@ -101,8 +176,9 @@ class TopologicalBayesFilter:
                 # Baseline emission probability for a new, unseen area
                 likelihood = 0.3 
             else:
-                # Emission likelihood based on Graph Similarity
-                likelihood = GraphSimilarityMetric.jaccard(observation, stored_states[node])
+                # Emission likelihood based on Graph Similarity and consistency gating
+                base_sim = GraphSimilarityMetric.jaccard(observation, stored_states[node])
+                likelihood = base_sim * kappa
                 
             new_belief[node] = prob * likelihood
             

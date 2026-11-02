@@ -1,3 +1,4 @@
+# tests/test_topological_filter.py
 import pytest
 from core_types import SemanticState, SpatialRelation
 from topological_filter import TopologicalBayesFilter, GraphSimilarityMetric
@@ -161,3 +162,53 @@ class TestTopologicalBayesFilter:
         assert belief_dict[1] == pytest.approx(1.0 / 3.0)
         assert belief_dict[2] == pytest.approx(1.0 / 3.0)
         assert belief_dict[-1] == pytest.approx(1.0 / 3.0)
+
+    def test_predict_action_stay(self):
+        """When executed_action is STAY, probability mostly remains at current node (stay_prob=0.95)."""
+        filter_ = TopologicalBayesFilter(new_node_prior=0.1)
+        filter_.belief = {1: 1.0, filter_.NEW_NODE: 0.0}
+        edges = [(1, 2, "FORWARD")]
+        
+        filter_.predict(edges, executed_action="STAY")
+        
+        # Unnormalized: Node 1 = 0.95, NEW_NODE = 0.1 + 0.05 = 0.15. Total = 1.1
+        assert 2 not in filter_.belief or filter_.belief.get(2, 0.0) == 0.0
+        assert filter_.belief[1] == pytest.approx(0.95 / 1.1)
+        assert filter_.belief[filter_.NEW_NODE] == pytest.approx(0.15 / 1.1)
+
+    def test_predict_action_congruent_routing(self):
+        """When moving, congruent action edge receives 80% of move_prob and non-congruent receives 20%."""
+        filter_ = TopologicalBayesFilter(new_node_prior=0.1, stay_prob=0.6, move_prob=0.4)
+        filter_.belief = {1: 1.0, filter_.NEW_NODE: 0.0}
+        edges = [(1, 2, "FORWARD"), (1, 3, "TURN_RIGHT")]
+        
+        filter_.predict(edges, executed_action="FORWARD")
+        
+        # Unnormalized:
+        # Node 1 (stay): 1.0 * 0.6 = 0.6
+        # Node 2 (congruent FORWARD): 0.4 * 0.8 = 0.32
+        # Node 3 (non-congruent): 0.4 * 0.2 = 0.08
+        # NEW_NODE: 0.1 (prior)
+        # Total = 0.6 + 0.32 + 0.08 + 0.1 = 1.1
+        assert filter_.belief[2] == pytest.approx(0.32 / 1.1)
+        assert filter_.belief[3] == pytest.approx(0.08 / 1.1)
+        assert filter_.belief[1] == pytest.approx(0.6 / 1.1)
+        assert filter_.belief[filter_.NEW_NODE] == pytest.approx(0.1 / 1.1)
+
+    def test_predict_action_unmatched_flows_to_new_node(self):
+        """When action has no matching outgoing edges, transition flows mostly into NEW_NODE."""
+        filter_ = TopologicalBayesFilter(new_node_prior=0.1, stay_prob=0.6, move_prob=0.4)
+        filter_.belief = {1: 1.0, filter_.NEW_NODE: 0.0}
+        edges = [(1, 2, "TURN_LEFT")]
+        
+        # Executing FORWARD, but only TURN_LEFT exists
+        filter_.predict(edges, executed_action="FORWARD")
+        
+        # Unnormalized:
+        # Node 1: 0.6
+        # Node 2 (other): 0.4 * 0.2 = 0.08
+        # NEW_NODE: 0.1 (prior) + 0.4 * 0.8 (unmatched action flow) = 0.42
+        # Total = 1.1
+        assert filter_.belief[2] == pytest.approx(0.08 / 1.1)
+        assert filter_.belief[filter_.NEW_NODE] == pytest.approx(0.42 / 1.1)
+        assert filter_.belief[1] == pytest.approx(0.6 / 1.1)

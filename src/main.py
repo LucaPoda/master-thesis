@@ -1,3 +1,4 @@
+# src/main.py
 import sys
 import yaml
 import argparse
@@ -14,6 +15,7 @@ from perception_system import VLMPerceptionSystem
 from spatial_reasoner import GroundTruthSpatialReasoner
 from topological_filter import TopologicalBayesFilter
 from temporal_filter import SemanticTemporalFilter
+from action_model import QualitativeActionModel
 from graphic_engine import GraphicEngine
 from agent_state import GraphTracker
 from map_generator import MapGenerator, save_generated_map, generate_room_coverage
@@ -107,6 +109,9 @@ class SimulationCoordinator:
         )
         self.gt_reasoner = GroundTruthSpatialReasoner()
         
+        self.action_model = QualitativeActionModel()
+        self.prev_filtered_vlm = None
+
         self.bayes_filter = TopologicalBayesFilter(
             new_node_prior=tbf_config.get("new_node_prior", 0.1),
             stay_prob=tbf_config.get("stay_prob", 0.6),
@@ -139,8 +144,12 @@ class SimulationCoordinator:
             timestamp=time.time()
         )
         
-        # 1. Apply commands
+        # 1. Apply commands and discretize qualitative action
         command = self.controller.get_command(inputs, dt)
+        executed_action = self.action_model.discretize_command(
+            command,
+            agent_state=self.world.get_agent_state()
+        )
         self.world.apply_command(command, dt)
         gt_state = self.world.get_agent_state()
         
@@ -152,18 +161,23 @@ class SimulationCoordinator:
         raw_vlm = self.perception.scan_environment(inputs)
         filtered_vlm = self.semantic_filter.update(raw_vlm)
         
-        # 4. Discrete Bayesian Filter (Prediction & Update using Filtered VLM)
-        is_moving = np.linalg.norm(command.velocity) > 0 or abs(command.yaw_delta) > 0.01
-        if is_moving:
-            self.bayes_filter.predict(list(self.tracker.edges))
+        # 4. Discrete Bayesian Filter (Action-Conditioned Prediction & Gated Emission Update)
+        self.bayes_filter.predict(list(self.tracker.edges), executed_action=executed_action)
             
-        prob_distribution = self.bayes_filter.update(filtered_vlm, self.tracker.node_states)
+        prob_distribution = self.bayes_filter.update(
+            filtered_vlm,
+            self.tracker.node_states,
+            previous_observation=self.prev_filtered_vlm,
+            executed_action=executed_action
+        )
+        self.prev_filtered_vlm = filtered_vlm
         
         # 5. Update the Graph and trigger Loop Closures if confident
-        self.tracker.update_state(prob_distribution, filtered_vlm)
+        self.tracker.update_state(prob_distribution, filtered_vlm, action=executed_action)
         
         self.logger.tick({
             "ground_truth": gt_state.to_dict() if hasattr(gt_state, 'to_dict') else gt_state.__dict__,
+            "action": executed_action,
             "belief_distribution": prob_distribution,
             "gt_semantic": {
                 "visible_objects": list(gt_semantic.visible_objects),
