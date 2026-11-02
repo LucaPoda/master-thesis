@@ -31,3 +31,13 @@
 - [x] **Integrazione CLI Completa in `src/main.py`:** Aggiunti argomenti `--explore` per navigazione attiva, `--serve` per visualizzatore web standalone, e `--max-ticks` per arresto deterministico headless.
 - [x] **Suite di Test Esaustiva (111 Test Passanti):** Creati `tests/test_relational_inference.py` (18 test per simmetria, transitività, idempotenza e memoria nodi) e `tests/test_active_exploration.py` (10 test per entropia di Shannon, transizioni modali, collision recovery e accoppiamento col filtro bayesiano) + `tests/test_visualizer_server.py` (3 test per payload e web bridge). Tutti gli 80 test storici continuano a passare al 100%.
 - [x] **Documentazione ADR 008:** Redatto `docs/03_decisions/008_relational_inference_and_active_exploration.md`.
+
+## 5. Phase 5: Campagna di Benchmark Comparativo Finale, Generazione Figure Scientifiche per la Tesi e Consolidamento Documentale (Completed)
+- [x] **Script di Benchmark Comparativo Automatizzato (`scripts/run_benchmarks.py`):** Ablation study completo (Config A Baseline, Config B Temporal Only, Config C Full Proposed Architecture) su mappe strutturate e procedurali per 150 tick. Calcolo rigoroso di Flickering Rate, Permanence Recall, Inconsistency Gating Rate, Over-Segmentation Index ed Entropia di Shannon. Salvataggio su `log/benchmarks/benchmark_results.json`.
+- [x] **Generatore di Figure Scientifiche per la Tesi (`scripts/generate_thesis_plots.py`):** Generazione automatizzata di 4 figure formali accademiche in formato PNG (300 DPI) e PDF vettoriale salvate in `docs/04_thesis_report/figures/`:
+  - `fig1_flickering_boxplots`: Boxplot comparativi della stabilità semantica frame-to-frame.
+  - `fig2_permanence_survival`: Curva empirica di sopravvivenza della traccia di memoria sotto omissioni VLM continue.
+  - `fig3_entropy_comparison`: Evoluzione temporale dell'Entropia di Shannon (Active Exploration vs Passive Sweep).
+  - `fig4_graph_topology_comparison`: Confronto topologico side-by-side (Baseline frammentato vs Grafo consolidato compatto).
+- [x] **Compendio Metodologico per la Tesi (`docs/04_thesis_report/methodology_and_results.md`):** Relazione accademica completa con formalizzazione matematica del POMDP topologico, equazioni ed algoritmi per ogni componente, tabelle comparative con risultati empirici e tabella di giustificazione accademica per la discussione di laurea.
+- [x] **Test Suite per Metriche Quantitative (`tests/test_benchmarks.py`):** 10 unit test dedicati per validare la correttezza matematica del calcolo di tutte le metriche (121 test passanti totali al 100%).

@@ -43,8 +43,20 @@ def parse_arguments_and_setup(custom_args=None):
     parser.add_argument("--serve", action="store_true", help="Start Vis.js web visualizer server")
     parser.add_argument("--max-ticks", type=int, default=None, help="Maximum number of simulation ticks before auto-exit")
     parser.add_argument("--headless", action="store_true", help="Run without screen rendering")
+    parser.add_argument("--seed", type=int, default=None, help="Random seed for repeatable experiments")
+    parser.add_argument("--log-name", type=str, default=None, help="Explicit log directory name")
+    parser.add_argument("--persistence-frames", type=int, default=None, help="Override persistence_frames")
+    parser.add_argument("--confirmation-threshold", type=int, default=None, help="Override confirmation_threshold")
+    parser.add_argument("--relation-window-size", type=int, default=None, help="Override relation_window_size")
+    parser.add_argument("--no-gating", action="store_true", help="Disable Freksa consistency likelihood gating")
+    parser.add_argument("--no-inference", action="store_true", help="Disable deductive relational inference engine")
     
     args = parser.parse_args(custom_args) if custom_args is not None else parser.parse_args()
+
+    if args.seed is not None:
+        import random
+        random.seed(args.seed)
+        np.random.seed(args.seed)
 
     root_path = Path(__file__).parent.parent
     config_path = root_path / "config"
@@ -55,7 +67,14 @@ def parse_arguments_and_setup(custom_args=None):
     current_run = "default"
     map_file_path = config_path / "config_map.yaml"
 
-    if args.replay:
+    if args.log_name:
+        current_run = args.log_name
+        if args.random:
+            gen_config = yaml.safe_load(open(config_path / "config_generator.yaml", "r")) if (config_path / "config_generator.yaml").exists() else {}
+            generator = MapGenerator(level=args.level, num_rooms=args.rooms, config=gen_config)
+            save_generated_map(generator.generate(), root_path, run_id=current_run)
+            map_file_path = log_path / current_run / "map.yaml"
+    elif args.replay:
         with open(args.replay, 'r') as f:
             data = json.load(f)
             if isinstance(data, dict) and "map_file" in data:
@@ -84,13 +103,13 @@ def parse_arguments_and_setup(custom_args=None):
 
 class TelemetryLogger:
     def __init__(self, log_dir, rate_hz=10.0):
-        self.interval = 1.0 / rate_hz
-        self.last_log_time = time.time()
+        self.interval = (1.0 / rate_hz) if rate_hz > 0 else 0.0
+        self.last_log_time = 0.0
         self.file = jsonlines.open(Path(log_dir) / "telemetry.jsonl", mode='w')
 
     def tick(self, payload):
         now = time.time()
-        if now - self.last_log_time >= self.interval:
+        if self.interval <= 0.0 or (now - self.last_log_time >= self.interval):
             payload["timestamp"] = now
             self.file.write(payload)
             self.last_log_time = now
@@ -106,29 +125,37 @@ class SimulationCoordinator:
         sensor_config = config_load("config_sensors.yaml")
 
         self.world = WorldState(map_config)
-        self.logger = TelemetryLogger(log_dir, rate_hz=sensor_config.get('telemetry', {}).get('logging_rate_hz', 10.0))
+        log_rate = 0.0 if self.headless else sensor_config.get('telemetry', {}).get('logging_rate_hz', 10.0)
+        self.logger = TelemetryLogger(log_dir, rate_hz=log_rate)
         
         # Pure Topological Pipeline Components
         filter_config = config_load("config_filters.yaml") if (Path(__file__).parent.parent / "config" / "config_filters.yaml").exists() else {}
         tbf_config = filter_config.get("topological_bayes_filter", {})
         stf_config = filter_config.get("semantic_temporal_filter", {})
         
+        pers_frames = args.persistence_frames if getattr(args, 'persistence_frames', None) is not None else stf_config.get("persistence_frames", 5)
+        conf_thresh = args.confirmation_threshold if getattr(args, 'confirmation_threshold', None) is not None else stf_config.get("confirmation_threshold", 2)
+        rel_win = args.relation_window_size if getattr(args, 'relation_window_size', None) is not None else stf_config.get("relation_window_size", 5)
+
         self.perception = VLMPerceptionSystem(sensor_config)
         self.semantic_filter = SemanticTemporalFilter(
-            persistence_frames=stf_config.get("persistence_frames", 5),
-            confirmation_threshold=stf_config.get("confirmation_threshold", 2),
-            relation_window_size=stf_config.get("relation_window_size", 5)
+            persistence_frames=pers_frames,
+            confirmation_threshold=conf_thresh,
+            relation_window_size=rel_win
         )
         self.gt_reasoner = GroundTruthSpatialReasoner()
         self.inference_engine = RelationalInferenceEngine()
+        self.enable_inference = not getattr(args, 'no_inference', False)
         
         self.action_model = QualitativeActionModel()
         self.prev_filtered_vlm = None
 
+        enable_gating = not getattr(args, 'no_gating', False)
         self.bayes_filter = TopologicalBayesFilter(
             new_node_prior=tbf_config.get("new_node_prior", 0.1),
             stay_prob=tbf_config.get("stay_prob", 0.6),
-            move_prob=tbf_config.get("move_prob", 0.4)
+            move_prob=tbf_config.get("move_prob", 0.4),
+            enable_gating=enable_gating
         )
         self.tracker = GraphTracker()
         if "loop_closure_threshold" in tbf_config:
@@ -199,12 +226,15 @@ class SimulationCoordinator:
         filtered_vlm = self.semantic_filter.update(raw_vlm)
         
         # 3.1 Relational Deductive Inference & Out-of-Sight Node Memory Composition
-        inferred_vlm = self.inference_engine.infer_relations(filtered_vlm)
-        if self.tracker.current_node_id is not None and self.tracker.current_node_id in self.tracker.node_states:
-            inferred_vlm = self.inference_engine.enrich_with_node_memory(
-                inferred_vlm,
-                self.tracker.get_consensus_state(self.tracker.current_node_id)
-            )
+        if self.enable_inference:
+            inferred_vlm = self.inference_engine.infer_relations(filtered_vlm)
+            if self.tracker.current_node_id is not None and self.tracker.current_node_id in self.tracker.node_states:
+                inferred_vlm = self.inference_engine.enrich_with_node_memory(
+                    inferred_vlm,
+                    self.tracker.get_consensus_state(self.tracker.current_node_id)
+                )
+        else:
+            inferred_vlm = filtered_vlm
         
         # 4. Discrete Bayesian Filter (Action-Conditioned Prediction & Gated Emission Update)
         self.bayes_filter.predict(list(self.tracker.edges), executed_action=executed_action)
@@ -227,6 +257,10 @@ class SimulationCoordinator:
             "action": executed_action,
             "belief_distribution": prob_distribution,
             "belief_entropy": current_entropy,
+            "inconsistencies_detected": getattr(self.bayes_filter, 'last_inconsistencies', 0),
+            "gated": bool(getattr(self.bayes_filter, 'last_inconsistencies', 0) > 0 and getattr(self.bayes_filter, 'enable_gating', True)),
+            "num_nodes": len(self.tracker.node_states),
+            "num_edges": len(self.tracker.edges),
             "gt_semantic": {
                 "visible_objects": list(gt_semantic.visible_objects),
                 "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in gt_semantic.relations]
@@ -281,18 +315,18 @@ class SimulationCoordinator:
             max_ticks = getattr(self.args, "max_ticks", None)
             self.tick_counter = getattr(self, "tick_counter", 0) + 1
             
-            # Check if trajectory, replay or tick-bounded exploration
-            if hasattr(self.controller, 'current_wp_idx') and hasattr(self.controller, 'waypoints'):
+            # Check if tick-bounded, trajectory, or replay
+            if max_ticks is not None:
+                current = self.tick_counter
+                total = max_ticks
+                is_auto = True
+            elif hasattr(self.controller, 'current_wp_idx') and hasattr(self.controller, 'waypoints'):
                 current = self.controller.current_wp_idx
                 total = len(self.controller.waypoints)
                 is_auto = True
             elif hasattr(self.controller, 'frame') and hasattr(self.controller, 'history'):
                 current = self.controller.frame
                 total = len(self.controller.history)
-                is_auto = True
-            elif max_ticks is not None:
-                current = self.tick_counter
-                total = max_ticks
                 is_auto = True
                 
             if is_auto:
@@ -317,7 +351,14 @@ class SimulationCoordinator:
             self.graphics.run()
         finally:
             if hasattr(self.controller, 'save'): self.controller.save()
-            if hasattr(self.logger, 'file'): self.logger.file.close()
+            if hasattr(self.logger, 'file'):
+                try:
+                    graph_path = Path(self.logger.file.name).parent / "final_graph.json"
+                    with open(graph_path, "w") as gf:
+                        json.dump(self.tracker.get_graph_data(), gf, indent=2)
+                except Exception:
+                    pass
+                self.logger.file.close()
 
 def run_simulation(custom_args=None):
     args, map_f, log_d = parse_arguments_and_setup(custom_args)

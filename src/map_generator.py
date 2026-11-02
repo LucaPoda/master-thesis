@@ -316,9 +316,10 @@ class MapGenerator:
             if not self._check_overlap(c_p, p_ext):
                 self._add_object("WALL_OBJ", c_p, p_ext, [0.1, 0.1, 0.8, 1.0])
 
-def save_generated_map(config_dict: dict, root_path: Path) -> str:
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_id = f"run_{timestamp}"
+def save_generated_map(config_dict: dict, root_path: Path, run_id: str | None = None) -> str:
+    if run_id is None:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        run_id = f"run_{timestamp}"
     run_folder = root_path / "log" / run_id
     run_folder.mkdir(parents=True, exist_ok=True)
     file_path = run_folder / "map.yaml"

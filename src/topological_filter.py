@@ -40,11 +40,13 @@ class TopologicalBayesFilter:
     """
     NEW_NODE = -1
 
-    def __init__(self, new_node_prior=0.1, stay_prob=0.6, move_prob=0.4):
+    def __init__(self, new_node_prior=0.1, stay_prob=0.6, move_prob=0.4, enable_gating: bool = True):
         self.belief: Dict[int, float] = {self.NEW_NODE: 1.0}
         self.new_node_prior = new_node_prior
         self.stay_prob = stay_prob
         self.move_prob = move_prob
+        self.enable_gating = enable_gating
+        self.last_inconsistencies: int = 0
         self.validator = SpatialConsistencyValidator()
 
     def predict(
@@ -167,14 +169,15 @@ class TopologicalBayesFilter:
             observation,
             executed_action
         )
-        kappa = self.validator.calculate_penalty(inconsistencies)
+        self.last_inconsistencies = inconsistencies
+        kappa = self.validator.calculate_penalty(inconsistencies) if self.enable_gating else 1.0
 
         new_belief = {}
         
         for node, prob in self.belief.items():
             if node == self.NEW_NODE:
-                # Baseline emission probability for a new, unseen area
-                likelihood = 0.3 
+                # Baseline emission probability for a new, unseen area, gated by consistency
+                likelihood = 0.3 * (kappa if self.enable_gating else 1.0)
             else:
                 # Emission likelihood based on Graph Similarity and consistency gating
                 base_sim = GraphSimilarityMetric.jaccard(observation, stored_states[node])

@@ -4,7 +4,7 @@ This project is a simulated system capable of converting an agent's dynamic visu
 
 ## 🧪 Local Unit & Integration Test Suite
 
-The project includes an exhaustive, fast, and 100% headless test suite executing via `pytest` without invoking any 3D graphics or Web Servers.
+The project includes an exhaustive, fast, and 100% headless test suite executing via `pytest` without invoking any 3D graphics or Web Servers (121 tests total, completing in <0.5s).
 
 **Test Coverage Areas:**
 
@@ -13,7 +13,8 @@ The project includes an exhaustive, fast, and 100% headless test suite executing
 3. **Ego-Centric Reasoning:** Negative coordinate boundaries, intersection limits, and perspective shifts (verifying that 180-degree Yaw inversions successfully alter horizontal relations).
 4. **Relational Inference Engine:** Symmetric inversion (RCC-8 / Freksa), directional transitive closures, idempotence, and out-of-sight node memory enrichment.
 5. **Information-Theoretic Active Exploration:** Shannon entropy computation, modal switching between active localization (scanning rotation) and active mapping (forward advance), and kinematic stall recovery.
-6. **Edge Cases:** Headless pipeline integration, falsy inputs, empty map arrays, missing topics.
+6. **Benchmark & Evaluation Metrics:** Semantic Jaccard similarity, flickering rate, object permanence dropout survival curves, inconsistency gating rate, and topological over-segmentation.
+7. **Edge Cases & Integration:** Headless pipeline integration, falsy inputs, empty map arrays, missing topics, WebSocket serialization.
 
 To execute tests instantly:
 
@@ -30,6 +31,17 @@ The project structure is organized as follows:
 ├── config/
 │   ├── config_map.yaml          # Ground-truth: Stacked zones, alignment grids, clusters
 │   └── ...                      # Dynamic configurations (controllers, view, sensors, filters)
+├── docs/
+│   ├── 01_system_architecture/  # High-level architecture and subsystem designs
+│   ├── 02_status_reports/       # Phase-by-phase implementation logs
+│   ├── 03_decisions/            # Architectural Decision Records (ADRs)
+│   ├── 04_thesis_report/        # Methodology, formal proofs, and thesis chapter
+│   │   ├── figures/             # 300 DPI publication plots and vector PDFs
+│   │   └── methodology_and_results.md
+│   └── TODO.md                  # Development roadmap and completed milestones
+├── scripts/
+│   ├── run_benchmarks.py        # Automated 3-way comparative benchmark runner
+│   └── generate_thesis_plots.py # Publication-quality thesis plot generator
 ├── src/
 │   ├── action_model.py          # Qualitative action model (Discretization & Flow)
 │   ├── agent_state.py           # Pure Graph logic, Action-typed edges & Dynamic Consensus
@@ -48,10 +60,11 @@ The project structure is organized as follows:
 │   ├── topological_filter.py    # Discrete Topological Bayes Filter (HMM)
 │   ├── visualizer_server.py     # FastAPI / WebSocket Vis.js bridge
 │   └── world_state.py
-├── tests/                       # Headless Pytest suite (111 tests)
+├── tests/                       # Headless Pytest suite (121 tests)
 │   ├── test_action_model.py
 │   ├── test_active_exploration.py
 │   ├── test_agent_state.py
+│   ├── test_benchmarks.py
 │   ├── test_core_types.py
 │   ├── test_edge_cases.py
 │   ├── test_perception_input.py
@@ -116,6 +129,26 @@ Open your browser and navigate to http://127.0.0.1:8000 to observe:
 - **Action Labels & Arrows:** Directed edges labeled with the qualitative action that produced the transition (`FORWARD`, `TURN_LEFT`, etc.).
 - **MAP Estimate Glowing Border:** The most probable node according to the `TopologicalBayesFilter` highlighted with a cyan luminous glow.
 - **Live Telemetry Panel:** Real-time stream of `Current Action`, `Belief Entropy` (in bits), and `Permanence Objects`.
+
+### 4. Automated Comparative Benchmarks & Scientific Evaluation
+
+The repository includes an end-to-end benchmarking and plotting pipeline designed for academic evaluation (Ablation study across Configuration A: Raw Baseline, Configuration B: Temporal Filter Only, Configuration C: Full Proposed System):
+
+```bash
+# 1. Execute the 3-way comparative benchmark suite across environments
+python scripts/run_benchmarks.py
+
+# 2. Generate high-resolution publication figures (300 DPI PNG & vector PDF)
+python scripts/generate_thesis_plots.py
+```
+
+Generated plots are placed in `docs/04_thesis_report/figures/`:
+*   `fig1_flickering_boxplots.png`: Jaccard consecutive semantic stability distributions.
+*   `fig2_permanence_survival.png`: Object permanence empirical track survival under consecutive VLM dropouts.
+*   `fig3_entropy_comparison.png`: Shannon belief entropy trajectory: Passive Sweep vs. Active Information-Theoretic Exploration.
+*   `fig4_graph_topology_comparison.png`: Topological graph compaction: Raw Baseline over-segmentation vs. Proposed System structure.
+
+For full mathematical proofs, algorithm definitions, and defense justifications, see the [Thesis Methodology & Results Report](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/methodology_and_results.md).
 
 ## 🎮 Simulation Controls
 

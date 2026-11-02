@@ -109,12 +109,19 @@ class GraphTracker:
         target_id = None
 
         if best_node == TopologicalBayesFilter.NEW_NODE:
-            # Expansion: Create a new semantic node
-            self.node_counter += 1
-            target_id = self.node_counter
-            self._record_evidence(target_id, current_observation)
-            self.node_states[target_id] = self.get_consensus_state(target_id)
-            has_changed = True
+            if self.current_node_id is None or highest_prob >= 0.5:
+                # Expansion: Create a new semantic node
+                self.node_counter += 1
+                target_id = self.node_counter
+                self._record_evidence(target_id, current_observation)
+                self.node_states[target_id] = self.get_consensus_state(target_id)
+                has_changed = True
+            else:
+                # Ambiguous state: remain at current node
+                target_id = self.current_node_id
+                if target_id is not None:
+                    self._record_evidence(target_id, current_observation)
+                    self.node_states[target_id] = self.get_consensus_state(target_id)
         else:
             # Loop Closure / Localization
             if highest_prob >= self.loop_closure_threshold:
