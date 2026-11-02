@@ -9,6 +9,12 @@ topological_bayes_filter:
   move_prob: 0.4
   loop_closure_threshold: 0.70
 
+# Semantic Temporal Filter: Working Memory for Object Permanence and VLM Denoising
+semantic_temporal_filter:
+  persistence_frames: 5       # Numero massimo di frame di grazia (coasting) prima di considerare un oggetto svanito
+  confirmation_threshold: 2   # Frame consecutivi necessari per confermare un oggetto (anti-allucinazione)
+  relation_window_size: 5     # Dimensione della finestra scorrevole per il voto a maggioranza sulle relazioni
+
 # ==============================================================================
 # Deprecated / Legacy Metric Filters
 # The following filters are metric/Cartesian and have been superseded by the 

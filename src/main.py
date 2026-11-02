@@ -11,7 +11,9 @@ from direct.task import Task
 from core_types import PerceptionInput, RoomBounds
 from world_state import WorldState
 from perception_system import VLMPerceptionSystem
+from spatial_reasoner import GroundTruthSpatialReasoner
 from topological_filter import TopologicalBayesFilter
+from temporal_filter import SemanticTemporalFilter
 from graphic_engine import GraphicEngine
 from agent_state import GraphTracker
 from map_generator import MapGenerator, save_generated_map, generate_room_coverage
@@ -95,7 +97,16 @@ class SimulationCoordinator:
         # New Pure Topological Pipeline
         filter_config = config_load("config_filters.yaml") if (Path(__file__).parent.parent / "config" / "config_filters.yaml").exists() else {}
         tbf_config = filter_config.get("topological_bayes_filter", {})
+        stf_config = filter_config.get("semantic_temporal_filter", {})
+        
         self.perception = VLMPerceptionSystem(sensor_config)
+        self.semantic_filter = SemanticTemporalFilter(
+            persistence_frames=stf_config.get("persistence_frames", 5),
+            confirmation_threshold=stf_config.get("confirmation_threshold", 2),
+            relation_window_size=stf_config.get("relation_window_size", 5)
+        )
+        self.gt_reasoner = GroundTruthSpatialReasoner()
+        
         self.bayes_filter = TopologicalBayesFilter(
             new_node_prior=tbf_config.get("new_node_prior", 0.1),
             stay_prob=tbf_config.get("stay_prob", 0.6),
@@ -133,25 +144,38 @@ class SimulationCoordinator:
         self.world.apply_command(command, dt)
         gt_state = self.world.get_agent_state()
         
-        # 2. VLM Perception (Stochastic Semantic State Output - NO Cartesian Coordinates)
-        vlm_observation = self.perception.scan_environment(inputs)
+        # 2. Ground Truth Semantic Baseline (Frustum oracle for telemetry/metrics)
+        gt_visible = self.perception.get_frustum_objects(inputs)
+        gt_semantic = self.gt_reasoner.compute_relations(gt_visible, inputs)
         
-        # 3. Discrete Bayesian Filter (Prediction & Update)
+        # 3. VLM Perception (Stochastic Raw Output) & Temporal Denoising Filter
+        raw_vlm = self.perception.scan_environment(inputs)
+        filtered_vlm = self.semantic_filter.update(raw_vlm)
+        
+        # 4. Discrete Bayesian Filter (Prediction & Update using Filtered VLM)
         is_moving = np.linalg.norm(command.velocity) > 0 or abs(command.yaw_delta) > 0.01
         if is_moving:
             self.bayes_filter.predict(list(self.tracker.edges))
             
-        prob_distribution = self.bayes_filter.update(vlm_observation, self.tracker.node_states)
+        prob_distribution = self.bayes_filter.update(filtered_vlm, self.tracker.node_states)
         
-        # 4. Update the Graph and trigger Loop Closures if confident
-        self.tracker.update_state(prob_distribution, vlm_observation)
+        # 5. Update the Graph and trigger Loop Closures if confident
+        self.tracker.update_state(prob_distribution, filtered_vlm)
         
         self.logger.tick({
             "ground_truth": gt_state.to_dict() if hasattr(gt_state, 'to_dict') else gt_state.__dict__,
             "belief_distribution": prob_distribution,
-            "vlm_observation": {
-                "visible_objects": list(vlm_observation.visible_objects),
-                "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in vlm_observation.relations]
+            "gt_semantic": {
+                "visible_objects": list(gt_semantic.visible_objects),
+                "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in gt_semantic.relations]
+            },
+            "raw_vlm": {
+                "visible_objects": list(raw_vlm.visible_objects),
+                "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in raw_vlm.relations]
+            },
+            "filtered_vlm": {
+                "visible_objects": list(filtered_vlm.visible_objects),
+                "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in filtered_vlm.relations]
             }
         })
         
@@ -160,9 +184,9 @@ class SimulationCoordinator:
         # Se non siamo in headless, generiamo la grafica
         if not self.headless:
             world_objs = self.world.get_objects()
-            for obj_id in vlm_observation.visible_objects:
+            for obj_id in filtered_vlm.visible_objects:
                 if obj_id in world_objs:
-                    # Iniettiamo i dati della GT solo per il display a schermo degli oggetti che il VLM "vede"
+                    # Iniettiamo i dati della GT solo per il display a schermo degli oggetti confermati
                     visible_render_dict[obj_id] = {
                         "center": world_objs[obj_id]["center"],
                         "extensions": world_objs[obj_id]["extensions"]

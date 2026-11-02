@@ -44,9 +44,9 @@ class VLMPerceptionSystem(BasePerceptionSystem):
         if all(z < -y * self.tan_half_fov_v for x, y, z in local_vertices): return False
         return True
 
-    def scan_environment(self, inputs: PerceptionInput) -> SemanticState:
+    def get_frustum_objects(self, inputs: PerceptionInput) -> list:
         """
-        Scans the environment and outputs a stochastic SemanticState.
+        Determines which nearby objects are strictly inside the camera frustum without noise.
         """
         collision_queue = inputs.get("collision_queue")
         agent = inputs.get("agent_state")
@@ -58,9 +58,8 @@ class VLMPerceptionSystem(BasePerceptionSystem):
             if hit_node.hasTag("obj_id"):
                 nearby_objects.add(hit_node.getTag("obj_id"))
 
-        visible_objects = []
         if not nearby_objects:
-            return SemanticState(visible_objects=set(), relations=set())
+            return []
             
         agent_pos = agent.position + np.array([0, 0, 2])
         pitch_rad = np.radians(agent.pitch)
@@ -83,14 +82,27 @@ class VLMPerceptionSystem(BasePerceptionSystem):
         agent_up = np.cross(agent_right, agent_fwd)
         agent_up = agent_up / np.linalg.norm(agent_up)
 
-        # 1. Determine Frustum Visibility
+        frustum_objects = []
         for obj_id in nearby_objects:
             obj_data = world_objects[obj_id]
             vertices = obj_data["vertices"]
             if self._is_aabb_in_frustum(vertices, agent_pos, agent_fwd, agent_right, agent_up):
-                # VLM Stochastic Object Drop
-                if random.random() > self.object_drop_prob:
-                    visible_objects.append(obj_id)
+                frustum_objects.append(obj_id)
+        return frustum_objects
+
+    def scan_environment(self, inputs: PerceptionInput) -> SemanticState:
+        """
+        Scans the environment and outputs a stochastic SemanticState.
+        """
+        frustum_objects = self.get_frustum_objects(inputs)
+        if not frustum_objects:
+            return SemanticState(visible_objects=set(), relations=set())
+
+        visible_objects = []
+        for obj_id in frustum_objects:
+            # VLM Stochastic Object Drop
+            if random.random() > self.object_drop_prob:
+                visible_objects.append(obj_id)
 
         # 2. Extract Ground Truth Semantic Relations
         gt_semantic_state = self.gt_reasoner.compute_relations(visible_objects, inputs)
