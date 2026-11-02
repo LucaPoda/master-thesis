@@ -10,7 +10,7 @@
         #network-container { flex: 1; height: 100%; }
         #sidebar { width: 350px; background: #2d2d30; padding: 20px; box-shadow: -2px 0 5px rgba(0,0,0,0.5); overflow-y: auto; z-index: 10;}
         
-        .panel { background: #3e3e42; padding: 15px; border-radius: 8px; margin-bottom: 20px; min-height: 100px; display: none;}
+        .panel { background: #3e3e42; padding: 15px; border-radius: 8px; margin-bottom: 20px; min-height: 80px; }
         h3 { margin-top: 0; border-bottom: 1px solid #555; padding-bottom: 5px; }
         
         .object-square {
@@ -31,13 +31,30 @@
     <div id="network-container"></div>
     
     <div id="sidebar">
-        <h2>Graph Details</h2>
-        <div id="hover-panel" class="panel">
+        <h2>Semantic SLAM</h2>
+
+        <div id="telemetry-panel" class="panel" style="display: block; border-left: 4px solid #00ffcc;">
+            <h3 style="color: #00ffcc;">Live Telemetry</h3>
+            <div style="margin-bottom: 8px;">
+                <span style="color: #aaa; font-size: 13px;">Current Action:</span><br>
+                <span id="telem-action" style="color: #00ffcc; font-weight: bold; font-size: 16px;">STAY</span>
+            </div>
+            <div style="margin-bottom: 8px;">
+                <span style="color: #aaa; font-size: 13px;">Belief Entropy:</span><br>
+                <span id="telem-entropy" style="color: #ffb300; font-weight: bold; font-size: 16px;">0.000 bit</span>
+            </div>
+            <div>
+                <span style="color: #aaa; font-size: 13px;">Permanence Objects:</span>
+                <div id="telem-objects" style="margin-top: 5px;"><i>None</i></div>
+            </div>
+        </div>
+
+        <div id="hover-panel" class="panel" style="display: none;">
             <h3 id="hover-title">Node Content</h3>
             <div id="hover-content">Move the mouse over a node.</div>
         </div>
         
-        <div id="diff-panel" class="panel">
+        <div id="diff-panel" class="panel" style="display: none;">
             <h3 id="diff-title">Edge Difference</h3>
             <div class="diff-section">
                 <div class="diff-title" id="diff-side-a-title">Only in A:</div>
@@ -55,12 +72,21 @@
         const nodes = new vis.DataSet([]);
         const edges = new vis.DataSet([]);
         
-        let globalData = { nodes: [], colors: {} };
+        let globalData = { nodes: [], colors: {}, edges: [] };
         let pinnedNode = null; 
 
         const options = {
-            nodes: { shape: 'dot', size: 15, font: { size: 14, color: '#ffffff' } },
-            edges: { width: 2, color: { inherit: false, color: '#888' } },
+            nodes: { 
+                shape: 'dot', 
+                size: 16, 
+                font: { size: 14, color: '#ffffff' } 
+            },
+            edges: { 
+                width: 2, 
+                color: { inherit: false, color: '#888' },
+                arrows: { to: { enabled: true, scaleFactor: 0.8 } },
+                font: { align: 'middle', size: 11, color: '#00ffcc', strokeWidth: 3, strokeColor: '#1e1e1e' }
+            },
             interaction: { hover: true },
             physics: { barnesHut: { springLength: 150 } }
         };
@@ -68,7 +94,7 @@
         const network = new vis.Network(container, { nodes, edges }, options);
 
         function generateSquare(objId) {
-            const color = globalData.colors[objId] || '#555';
+            const color = (globalData.colors && globalData.colors[objId]) || '#555';
             return `<div class="object-square" style="background-color: ${color};">${objId}</div>`;
         }
         
@@ -91,14 +117,23 @@
                 label: n.label,
                 borderWidth: n.is_current ? 4 : 1,
                 color: {
-                    border: n.is_current ? '#ff3b30' : '#2B7CE9',
-                    background: n.is_current ? '#ffb3b0' : '#97C2FC'
+                    border: n.is_current ? '#00ffcc' : '#2B7CE9',
+                    background: n.is_current ? '#00796b' : '#97C2FC'
                 },
-                shadow: n.is_current
+                shadow: n.is_current ? { enabled: true, color: '#00ffcc', size: 15, x: 0, y: 0 } : false
             }));
 
             nodes.update(visNodes); 
             edges.update(data.edges);
+
+            if (data.telemetry) {
+                document.getElementById('telem-action').innerText = data.telemetry.current_action || 'STAY';
+                const ent = Number(data.telemetry.belief_entropy || 0).toFixed(3);
+                document.getElementById('telem-entropy').innerText = `${ent} bit`;
+                const objs = data.telemetry.permanence_objects || [];
+                const objsHtml = objs.map(generateSquare).join('');
+                document.getElementById('telem-objects').innerHTML = objsHtml || '<i>None</i>';
+            }
         };
 
         function renderNodeDetails(nodeId, isPinned) {
@@ -107,13 +142,14 @@
             
             const panel = document.getElementById('hover-panel');
             panel.style.display = 'block';
-            panel.style.border = isPinned ? "2px solid #ff3b30" : "none"; 
+            panel.style.border = isPinned ? "2px solid #00ffcc" : "none"; 
             
             const title = isPinned ? `${nodeData.label} 📌` : nodeData.label;
             document.getElementById('hover-title').innerText = title;
             
+            const probStr = (nodeData.belief_prob !== undefined) ? `<div><strong>Belief Prob:</strong> ${(nodeData.belief_prob * 100).toFixed(1)}%</div>` : '';
             const objHtml = nodeData.objects.map(generateSquare).join('');
-            const objSection = `<div><strong>Objects:</strong><br>${objHtml || '<i>None</i>'}</div>`;
+            const objSection = `<div style="margin-top:6px;"><strong>Objects:</strong><br>${objHtml || '<i>None</i>'}</div>`;
             
             let relHtml = '<i>None</i>';
             if (nodeData.relations && nodeData.relations.length > 0) {
@@ -121,7 +157,7 @@
             }
             const relSection = `<div style="margin-top:10px;"><strong>Relations:</strong><br>${relHtml}</div>`;
             
-            document.getElementById('hover-content').innerHTML = objSection + relSection;
+            document.getElementById('hover-content').innerHTML = probStr + objSection + relSection;
         }
 
         network.on("hoverNode", function (params) {
@@ -151,9 +187,11 @@
                 
                 const edgeId = params.edges[0];
                 const edge = globalData.edges.find(e => e.id === edgeId);
+                if (!edge) return;
                 
                 const nodeA = globalData.nodes.find(n => n.id === edge.from);
                 const nodeB = globalData.nodes.find(n => n.id === edge.to);
+                if (!nodeA || !nodeB) return;
                 
                 // Object Diffs
                 const setObjA = new Set(nodeA.objects);
@@ -167,12 +205,13 @@
                 const relOnlyInA = (nodeA.relations || []).filter(x => !setRelB.has(x));
                 const relOnlyInB = (nodeB.relations || []).filter(x => !setRelA.has(x));
 
+                const actInfo = edge.action ? ` [Action: ${edge.action}]` : '';
                 document.getElementById('diff-side-a-title').innerText = `Solo in ${nodeA.label} (Removed from B):`;
                 let htmlA = `<div><strong>Objects:</strong></div>` + (objOnlyInA.map(generateSquare).join('') || '-');
                 htmlA += `<div style="margin-top:8px;"><strong>Relations:</strong></div>` + (relOnlyInA.map(r => formatRelation(r, '#ff4444')).join('') || '-');
                 document.getElementById('diff-side-a').innerHTML = htmlA;
                 
-                document.getElementById('diff-side-b-title').innerText = `Solo in ${nodeB.label} (Added in B):`;
+                document.getElementById('diff-side-b-title').innerText = `Solo in ${nodeB.label} (Added in B)${actInfo}:`;
                 let htmlB = `<div><strong>Objects:</strong></div>` + (objOnlyInB.map(generateSquare).join('') || '-');
                 htmlB += `<div style="margin-top:8px;"><strong>Relations:</strong></div>` + (relOnlyInB.map(r => formatRelation(r, '#44ff44')).join('') || '-');
                 document.getElementById('diff-side-b').innerHTML = htmlB;

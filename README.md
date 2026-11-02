@@ -9,9 +9,11 @@ The project includes an exhaustive, fast, and 100% headless test suite executing
 **Test Coverage Areas:**
 
 1. **Core Data Structures:** Hashability, Immutability, `SemanticState` frozen keys.
-2. **Graph Topology:** Node creation, idempotency (no duplicate states), cyclic traversal (reusing undirected edges).
+2. **Graph Topology:** Node creation, idempotency (no duplicate states), cyclic traversal (reusing undirected and action-typed edges).
 3. **Ego-Centric Reasoning:** Negative coordinate boundaries, intersection limits, and perspective shifts (verifying that 180-degree Yaw inversions successfully alter horizontal relations).
-4. **Edge Cases:** Headless pipeline integration, falsy inputs, empty map arrays, missing topics.
+4. **Relational Inference Engine:** Symmetric inversion (RCC-8 / Freksa), directional transitive closures, idempotence, and out-of-sight node memory enrichment.
+5. **Information-Theoretic Active Exploration:** Shannon entropy computation, modal switching between active localization (scanning rotation) and active mapping (forward advance), and kinematic stall recovery.
+6. **Edge Cases:** Headless pipeline integration, falsy inputs, empty map arrays, missing topics.
 
 To execute tests instantly:
 
@@ -27,25 +29,38 @@ The project structure is organized as follows:
 .
 ├── config/
 │   ├── config_map.yaml          # Ground-truth: Stacked zones, alignment grids, clusters
-│   └── ...                      # Dynamic configurations (controllers, view, sensors)
+│   └── ...                      # Dynamic configurations (controllers, view, sensors, filters)
 ├── src/
-│   ├── agent_state.py           # Pure Graph logic & Undirected edges
-│   ├── controllers.py
+│   ├── action_model.py          # Qualitative action model (Discretization & Flow)
+│   ├── agent_state.py           # Pure Graph logic, Action-typed edges & Dynamic Consensus
+│   ├── controllers.py           # Keyboard, Replay, Trajectory & ActiveExplorationController
 │   ├── core_types.py            # Interfaces, PerceptionInput, SpatialRelation, SemanticState
 │   ├── graphic_engine.py
-│   ├── index.html               # Vis.js Web UI with Edge diffs & Node pinning
-│   ├── interfaces.py            # Base abstract classes for ROS-like nodes
+│   ├── index.html               # Vis.js Web UI with Edge diffs, Action labels, & Live Telemetry
+│   ├── interfaces.py            # Base abstract classes for SLAM components
 │   ├── main.py                  # Simulation orchestration and Pipeline IO
-│   ├── perception_system.py
+│   ├── map_generator.py         # Procedural map generation
+│   ├── perception_system.py     # Stochastic VLM perception & frustum oracle
+│   ├── relational_inference.py  # QSR Deductive Engine (RCC-8 / Freksa composition tables)
+│   ├── spatial_consistency.py   # Egocentric spatial consistency validator & gating
 │   ├── spatial_reasoner.py      # Ego-centric Transformation Logic
-│   ├── visualizer_server.py
+│   ├── temporal_filter.py       # Object permanence & relational majority voting
+│   ├── topological_filter.py    # Discrete Topological Bayes Filter (HMM)
+│   ├── visualizer_server.py     # FastAPI / WebSocket Vis.js bridge
 │   └── world_state.py
-├── tests/                       # Headless Pytest suite
+├── tests/                       # Headless Pytest suite (111 tests)
+│   ├── test_action_model.py
+│   ├── test_active_exploration.py
 │   ├── test_agent_state.py
 │   ├── test_core_types.py
 │   ├── test_edge_cases.py
 │   ├── test_perception_input.py
-│   └── test_spatial_reasoner.py
+│   ├── test_relational_inference.py
+│   ├── test_spatial_consistency.py
+│   ├── test_spatial_reasoner.py
+│   ├── test_temporal_filter.py
+│   ├── test_topological_filter.py
+│   └── test_visualizer_server.py
 ├── pytest.ini                   # Pytest configuration
 ├── requirements.txt
 └── README.md
@@ -70,7 +85,7 @@ python src/main.py
 ```
 
 **Simulation CLI Arguments**
-The script supports arguments to orchestrate map loading and deterministic trajectory execution. 
+The script supports arguments to orchestrate map loading, active perception, and deterministic execution:
 
 **Map Selection & Generation:**
 *   `--default`: Force loading of the base `config_map.yaml`.
@@ -81,18 +96,26 @@ The script supports arguments to orchestrate map loading and deterministic traje
 *   *Note: Running without any map arguments will automatically resume the most recently executed run.*
 
 **Trajectory & Execution Modes:**
+*   `--explore`: Engage the autonomous **ActiveExplorationController**, selecting qualitative actions driven by Shannon Entropy minimization (scanning rotations under high entropy, forward advancements under low entropy).
 *   `--record`: Log manual keyboard/mouse inputs into a trajectory JSON file inside the active run's log directory.
 *   `--replay <path>`: Load a JSON trajectory file to drive the agent deterministically frame-by-frame for reproducible debugging.
 *   `--auto`: Engage the automated planner to explore the current map room-by-room using a rigid boustrophedon sweep.
+*   `--headless`: Run in headless mode without 3D screen rendering.
+*   `--serve`: Run the FastAPI Vis.js web visualizer server (automatically enabled when not in `--headless`).
+*   `--max-ticks <int>`: Terminate the simulation deterministically after a specified number of ticks.
 
 **Telemetry Pipeline:**
-During execution, the simulation automatically writes a decoupled data stream containing both the engine ground truth and the agent's internal noisy state. This data is exported at a fixed frequency to `telemetry.jsonl` in the active log directory.
+During execution, the simulation automatically writes a decoupled data stream containing both the engine ground truth and the agent's internal noisy state. This data is exported at a fixed frequency to `telemetry.jsonl` in the active log directory, containing `belief_distribution`, `belief_entropy`, `action`, `gt_semantic`, `raw_vlm`, `filtered_vlm`, and `inferred_vlm`.
 
 ### 3. Opening the Web Visualizer
 
-Upon starting the simulation, the integrated web server listens on http://127.0.0.1:8000.
+When running without `--headless` or with `--serve`, the integrated web server listens on http://127.0.0.1:8000.
 
-Open your browser and navigate to http://127.0.0.1:8000 to view the graph topology expand in real time as you navigate the camera through the 3D window.
+Open your browser and navigate to http://127.0.0.1:8000 to observe:
+- **Topology Expansion:** Nodes and directed edges streaming live via WebSockets.
+- **Action Labels & Arrows:** Directed edges labeled with the qualitative action that produced the transition (`FORWARD`, `TURN_LEFT`, etc.).
+- **MAP Estimate Glowing Border:** The most probable node according to the `TopologicalBayesFilter` highlighted with a cyan luminous glow.
+- **Live Telemetry Panel:** Real-time stream of `Current Action`, `Belief Entropy` (in bits), and `Permanence Objects`.
 
 ## 🎮 Simulation Controls
 

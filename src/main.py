@@ -16,10 +16,18 @@ from spatial_reasoner import GroundTruthSpatialReasoner
 from topological_filter import TopologicalBayesFilter
 from temporal_filter import SemanticTemporalFilter
 from action_model import QualitativeActionModel
+from relational_inference import RelationalInferenceEngine
+from visualizer_server import GraphVisualizerBridge
 from graphic_engine import GraphicEngine
 from agent_state import GraphTracker
 from map_generator import MapGenerator, save_generated_map, generate_room_coverage
-from controllers import KeyboardController, RecordingKeyboardController, ReplayController, TrajectoryController
+from controllers import (
+    KeyboardController,
+    RecordingKeyboardController,
+    ReplayController,
+    TrajectoryController,
+    ActiveExplorationController
+)
 
 def parse_arguments_and_setup(custom_args=None):
     parser = argparse.ArgumentParser(description="Pure Topological Semantic SLAM")
@@ -31,6 +39,9 @@ def parse_arguments_and_setup(custom_args=None):
     parser.add_argument("--record", action="store_true", help="Record trajectory")
     parser.add_argument("--replay", type=str, help="Path to JSON replay")
     parser.add_argument("--auto", action="store_true", help="Auto trajectory")
+    parser.add_argument("--explore", action="store_true", help="Active exploration controller based on Shannon entropy")
+    parser.add_argument("--serve", action="store_true", help="Start Vis.js web visualizer server")
+    parser.add_argument("--max-ticks", type=int, default=None, help="Maximum number of simulation ticks before auto-exit")
     parser.add_argument("--headless", action="store_true", help="Run without screen rendering")
     
     args = parser.parse_args(custom_args) if custom_args is not None else parser.parse_args()
@@ -86,6 +97,7 @@ class TelemetryLogger:
 
 class SimulationCoordinator:
     def __init__(self, args, map_file, log_dir):
+        self.args = args
         self.headless = args.headless
         self.simulation_done = False
         
@@ -96,7 +108,7 @@ class SimulationCoordinator:
         self.world = WorldState(map_config)
         self.logger = TelemetryLogger(log_dir, rate_hz=sensor_config.get('telemetry', {}).get('logging_rate_hz', 10.0))
         
-        # New Pure Topological Pipeline
+        # Pure Topological Pipeline Components
         filter_config = config_load("config_filters.yaml") if (Path(__file__).parent.parent / "config" / "config_filters.yaml").exists() else {}
         tbf_config = filter_config.get("topological_bayes_filter", {})
         stf_config = filter_config.get("semantic_temporal_filter", {})
@@ -108,6 +120,7 @@ class SimulationCoordinator:
             relation_window_size=stf_config.get("relation_window_size", 5)
         )
         self.gt_reasoner = GroundTruthSpatialReasoner()
+        self.inference_engine = RelationalInferenceEngine()
         
         self.action_model = QualitativeActionModel()
         self.prev_filtered_vlm = None
@@ -123,13 +136,37 @@ class SimulationCoordinator:
         
         self.graphics = GraphicEngine(config_load("config_view.yaml"), sensor_config, headless=args.headless)
         
+        # Controller Selection
         if args.replay:
             self.controller = ReplayController(args.replay)
         elif args.auto:
-            self.controller = TrajectoryController(generate_room_coverage(map_config))        
+            self.controller = TrajectoryController(generate_room_coverage(map_config))
+        elif getattr(args, 'explore', False):
+            self.controller = ActiveExplorationController(
+                bayes_filter=self.bayes_filter,
+                entropy_threshold=1.2,
+                max_steps=args.max_ticks
+            )
         else:
             base_ctrl = KeyboardController(config_load("config_controllers.yaml"))
             self.controller = RecordingKeyboardController(base_ctrl, log_dir, map_file) if args.record else base_ctrl
+
+        # Web Visualizer Bridge (Vis.js Real-Time Server)
+        self.visualizer = None
+        if not self.headless or getattr(args, 'serve', False):
+            colors = {}
+            for obj_id, obj_data in map_config.get("objects", {}).items():
+                c = obj_data.get("color", [0.5, 0.5, 0.5])
+                if isinstance(c, (list, tuple)) and len(c) >= 3:
+                    colors[obj_id] = f"#{int(c[0]*255):02x}{int(c[1]*255):02x}{int(c[2]*255):02x}"
+                elif isinstance(c, str):
+                    colors[obj_id] = c
+            self.visualizer = GraphVisualizerBridge(
+                tracker=self.tracker,
+                config_colors=colors,
+                bayes_filter=self.bayes_filter
+            )
+            self.visualizer.start()
 
         self.graphics.initialize_world_graphics(self.world.get_objects())
         self.graphics.taskMgr.add(self.tick, "main_simulation_loop")
@@ -145,7 +182,7 @@ class SimulationCoordinator:
         )
         
         # 1. Apply commands and discretize qualitative action
-        command = self.controller.get_command(inputs, dt)
+        command = self.controller.get_command(inputs, dt, belief=self.bayes_filter.belief)
         executed_action = self.action_model.discretize_command(
             command,
             agent_state=self.world.get_agent_state()
@@ -161,24 +198,35 @@ class SimulationCoordinator:
         raw_vlm = self.perception.scan_environment(inputs)
         filtered_vlm = self.semantic_filter.update(raw_vlm)
         
+        # 3.1 Relational Deductive Inference & Out-of-Sight Node Memory Composition
+        inferred_vlm = self.inference_engine.infer_relations(filtered_vlm)
+        if self.tracker.current_node_id is not None and self.tracker.current_node_id in self.tracker.node_states:
+            inferred_vlm = self.inference_engine.enrich_with_node_memory(
+                inferred_vlm,
+                self.tracker.get_consensus_state(self.tracker.current_node_id)
+            )
+        
         # 4. Discrete Bayesian Filter (Action-Conditioned Prediction & Gated Emission Update)
         self.bayes_filter.predict(list(self.tracker.edges), executed_action=executed_action)
             
         prob_distribution = self.bayes_filter.update(
-            filtered_vlm,
+            inferred_vlm,
             self.tracker.node_states,
             previous_observation=self.prev_filtered_vlm,
             executed_action=executed_action
         )
-        self.prev_filtered_vlm = filtered_vlm
+        self.prev_filtered_vlm = inferred_vlm
         
         # 5. Update the Graph and trigger Loop Closures if confident
-        self.tracker.update_state(prob_distribution, filtered_vlm, action=executed_action)
+        self.tracker.update_state(prob_distribution, inferred_vlm, action=executed_action)
         
+        current_entropy = ActiveExplorationController.compute_shannon_entropy(prob_distribution)
+
         self.logger.tick({
             "ground_truth": gt_state.to_dict() if hasattr(gt_state, 'to_dict') else gt_state.__dict__,
             "action": executed_action,
             "belief_distribution": prob_distribution,
+            "belief_entropy": current_entropy,
             "gt_semantic": {
                 "visible_objects": list(gt_semantic.visible_objects),
                 "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in gt_semantic.relations]
@@ -190,17 +238,32 @@ class SimulationCoordinator:
             "filtered_vlm": {
                 "visible_objects": list(filtered_vlm.visible_objects),
                 "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in filtered_vlm.relations]
+            },
+            "inferred_vlm": {
+                "visible_objects": list(inferred_vlm.visible_objects),
+                "relations": [f"{r.subject}_{r.relation}_{r.target}" for r in inferred_vlm.relations]
             }
         })
+
+        # Update Live Web Visualizer Telemetry
+        if self.visualizer is not None:
+            active_objs = (
+                list(self.semantic_filter.active_tracks.keys())
+                if hasattr(self.semantic_filter, 'active_tracks')
+                else list(filtered_vlm.visible_objects)
+            )
+            self.visualizer.update_telemetry(
+                current_action=executed_action,
+                belief_entropy=current_entropy,
+                permanence_objects=active_objs
+            )
         
-        # --- FIX: Ricostruiamo un layer visivo puramente per il rendering 3D ---
+        # 3D Visual Layer
         visible_render_dict = {}
-        # Se non siamo in headless, generiamo la grafica
         if not self.headless:
             world_objs = self.world.get_objects()
             for obj_id in filtered_vlm.visible_objects:
                 if obj_id in world_objs:
-                    # Iniettiamo i dati della GT solo per il display a schermo degli oggetti confermati
                     visible_render_dict[obj_id] = {
                         "center": world_objs[obj_id]["center"],
                         "extensions": world_objs[obj_id]["extensions"]
@@ -215,7 +278,10 @@ class SimulationCoordinator:
             total = 1
             is_auto = False
             
-            # Controlla se il controller in uso è a traiettoria definita o in replay
+            max_ticks = getattr(self.args, "max_ticks", None)
+            self.tick_counter = getattr(self, "tick_counter", 0) + 1
+            
+            # Check if trajectory, replay or tick-bounded exploration
             if hasattr(self.controller, 'current_wp_idx') and hasattr(self.controller, 'waypoints'):
                 current = self.controller.current_wp_idx
                 total = len(self.controller.waypoints)
@@ -224,18 +290,22 @@ class SimulationCoordinator:
                 current = self.controller.frame
                 total = len(self.controller.history)
                 is_auto = True
+            elif max_ticks is not None:
+                current = self.tick_counter
+                total = max_ticks
+                is_auto = True
                 
             if is_auto:
                 progress = current / float(total) if total > 0 else 1.0
                 bar_len = 40
                 filled = int(round(bar_len * progress))
                 bar = '=' * filled + '-' * (bar_len - filled)
-                sys.stdout.write(f'\r[INFO] Headless Simulation Progress: [{bar}] {progress*100:.1f}% ({current}/{total})')
+                sys.stdout.write(f'\r[INFO] Headless Simulation: [{bar}] {progress*100:.1f}% ({current}/{total}) Action: {executed_action} H: {current_entropy:.3f} bit')
                 sys.stdout.flush()
                 
-                # Chiude la simulazione quando la traiettoria è completata
+                # Exit when progress is completed
                 if current >= total:
-                    sys.stdout.write('\n[INFO] Trajectory completed. Exiting simulation gracefully.\n')
+                    sys.stdout.write('\n[INFO] Simulation goal reached. Exiting gracefully.\n')
                     self.simulation_done = True
                     self.graphics.taskMgr.stop()
                     return Task.done
