@@ -8,12 +8,33 @@ class Action(str, Enum):
     """
     Qualitative symbolic actions representing the agent's motor decisions.
     Compatible with string comparisons (Action.FORWARD == "FORWARD").
+
+    Theoretical Framework:
+      Represents discrete equivalence classes of motor commands, freeing the agent
+      from continuous metric odometry integration (wheel encoders, IMU integration drift).
+      
+      6-DOF Generalization:
+        While the current simulation focuses on planar navigation (Surge & Yaw),
+        the theoretical model generalises to full 6-DOF robotic platforms:
+        - Pitch: TILT_UP, TILT_DOWN (camera optical center vertical migration)
+        - Roll: ROLL_CLOCKWISE, ROLL_COUNTERCW (orthogonal axis cycling)
+        - Strafe / Sway: STRAFE_LEFT, STRAFE_RIGHT (pure lateral parallax without yaw)
+        - Heave: CLIMB, DESCEND (zenith perspective expansion / floor dilation)
+      See complete formalization in:
+        `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Section 4).
     """
     STAY = "STAY"
     FORWARD = "FORWARD"
     BACKWARD = "BACKWARD"
     TURN_LEFT = "TURN_LEFT"
     TURN_RIGHT = "TURN_RIGHT"
+    # 6-DOF Extended Primitives (Theoretical Schema)
+    TILT_UP = "TILT_UP"
+    TILT_DOWN = "TILT_DOWN"
+    STRAFE_LEFT = "STRAFE_LEFT"
+    STRAFE_RIGHT = "STRAFE_RIGHT"
+    CLIMB = "CLIMB"
+    DESCEND = "DESCEND"
 
 def discretize_command(
     cmd: MovementCommand,

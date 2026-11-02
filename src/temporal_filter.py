@@ -28,6 +28,14 @@ class SemanticTemporalFilter:
     Provides:
       1. Object Permanence with Track Management & Hysteresis (Tentative, Confirmed, Coasting, Deleted).
       2. Relational Consensus: Sliding-window majority voting to eliminate relation flickering and swaps.
+
+    Theoretical Justification & Tuning:
+      - Persistence Frames ($N_p = 5$, corresponding to 500ms at 10 Hz):
+        Analytical trade-off between recovering sensory dropout bursts ($P_{drop}^5 < 0.01%$)
+        and preventing "ghost landmarks" during rapid camera rotations (omega approx 60 deg/s).
+        Matches human trans-saccadic iconic memory (Baddeley 1992, Cowan 2001) and MOT baselines (DeepSORT).
+      - See detailed derivation in:
+        `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Section 3).
     """
     def __init__(self, persistence_frames: int = 5, confirmation_threshold: int = 2, relation_window_size: int = 5):
         self.persistence_frames = persistence_frames

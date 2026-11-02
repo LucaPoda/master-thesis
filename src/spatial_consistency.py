@@ -8,6 +8,15 @@ def is_relation_consistent(prev_rel: SpatialRelation, curr_rel: SpatialRelation,
     Pure qualitative algebraic function based on Freksa (1992) egocentric orientation calculus.
     Determines whether a change from prev_rel to curr_rel for the same ordered pair
     (subject, target) is kinematically consistent with the executed qualitative action.
+
+    Theoretical Justification:
+      Replaces continuous geometric residual gating (e.g. Mahalanobis distance in EKF)
+      with discrete symbolic constraint propagation over Freksa's conceptual neighborhood.
+      Transitions violating egomotion constraints are flagged and penalized exponentially
+      in the observation likelihood: kappa = exp(-lambda * xi).
+      
+      See detailed derivation and 6-DOF extension tables in:
+        `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Sections 4 & 5).
     """
     # If the relation has not changed, it is inherently consistent
     if prev_rel.relation == curr_rel.relation:

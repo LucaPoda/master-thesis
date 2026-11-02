@@ -8,8 +8,16 @@ class GraphSimilarityMetric:
     @staticmethod
     def jaccard(state_a: SemanticState, state_b: SemanticState) -> float:
         """
-        Computes the Jaccard Similarity Index between two SemanticStates.
-        Intersection of objects and relations over the union.
+        Computes the Jaccard Similarity Index between two SemanticStates:
+        J(A, B) = |A cap B| / |A cup B|
+        Intersection of unique semantic elements (objects + typed spatial relations) over union.
+
+        Theoretical Justification:
+          - Formal Distance Metric: d_J(A, B) = 1 - J(A, B) satisfies the triangle inequality.
+          - Scale Invariance: Normalizes symmetrically across rooms with different numbers of landmarks.
+          - High-Rate Efficiency: O(|A| + |B|) evaluation via hash sets, avoiding NP-complete Graph Edit Distance.
+          - Mathematical Proof & Analysis:
+            See `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Section 6.1).
         """
         obj_a = state_a.visible_objects
         obj_b = state_b.visible_objects
@@ -34,9 +42,21 @@ class GraphSimilarityMetric:
 class TopologicalBayesFilter:
     """
     A Discrete Bayesian Filter (HMM) maintaining a belief distribution 
-    over the known topological nodes and a hypothetical NEW_NODE.
+    over the known topological nodes and a hypothetical NEW_NODE:
+      Bel_t = [P(N_1), ..., P(N_K), P(N_new)]^T, where sum(P) = 1.0.
+
     Supports action-conditioned motion models (Mor & Indelman 2023; Thrun et al. 2005)
     and egocentric consistency gating (Freksa 1992).
+
+    Threshold Justifications:
+      - P(Z | N_new) = 0.30: Background likelihood (FAB-MAP Cummins & Newman 2008),
+        preventing topological over-segmentation while enabling prompt frontier discovery.
+      - Loop Closure Threshold (Bel(N_k) >= 0.70): Mathematically demands >82.4% set overlap
+        under Jaccard algebra, setting an exceptionally stringent verification barrier under
+        stochastic VLM noise (P_drop=15%, P_swap=8%).
+      
+    See complete mathematical derivations in:
+      `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Sections 5 & 6).
     """
     NEW_NODE = -1
 

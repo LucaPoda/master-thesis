@@ -13,6 +13,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from matplotlib.patches import FancyArrowPatch
+from matplotlib.collections import LineCollection
 import numpy as np
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -315,6 +316,126 @@ def plot_fig4_graph_topology_comparison(data: Dict[str, Any]) -> None:
     plt.close()
     print(f"[PLOT] Generated: {out_png.name} & {out_pdf.name}")
 
+def plot_fig5_cartesian_semantic_trajectory(data: Dict[str, Any]) -> None:
+    """Figure 5: Cartesian Trajectory & Cognitive State Evolution (Hybrid 2D Floorplan + Entropy Action Profile)."""
+    import yaml
+    bench_dir = ROOT_DIR / "log" / "bench_procedural_map_config_c_full_system"
+    map_path = bench_dir / "map.yaml"
+    telem_path = bench_dir / "telemetry.jsonl"
+    
+    if not (map_path.exists() and telem_path.exists()):
+        print(f"[WARN] Skipping Fig 5: {bench_dir} missing map.yaml or telemetry.jsonl")
+        return
+
+    map_data = yaml.safe_load(open(map_path, "r"))
+    records = [json.loads(line) for line in open(telem_path, "r")]
+
+    fig, (ax_map, ax_profile) = plt.subplots(1, 2, figsize=(18, 8), gridspec_kw={'width_ratios': [1.2, 1.0]})
+
+    # 1. Left: 2D Floorplan with Trajectory colored by Entropy
+    for obj_id, obj_data in map_data.get('objects', {}).items():
+        center = obj_data['center']
+        ext = obj_data['extensions']
+        color = obj_data.get('color', [0.7, 0.7, 0.7, 1.0])
+        bl_x = center[0] - ext[0]
+        bl_y = center[1] - ext[1]
+        w = ext[0] * 2
+        h = ext[1] * 2
+        
+        if 'WALL' in obj_id:
+            ec, lw, alpha = 'black', 1.5, 0.8
+        else:
+            ec, lw, alpha = 'gray', 0.8, 0.4
+        rect = patches.Rectangle((bl_x, bl_y), w, h, edgecolor=ec, facecolor=color[:3], alpha=alpha, linewidth=lw)
+        ax_map.add_patch(rect)
+        if 'WALL' not in obj_id and 'FLOOR' not in obj_id:
+            ax_map.text(center[0], center[1], obj_id.split('_')[0], fontsize=6, ha='center', va='center', weight='bold')
+
+    # Trajectory coordinates and entropy
+    xs = [r['ground_truth']['position'][0] for r in records]
+    ys = [r['ground_truth']['position'][1] for r in records]
+    hs = [r.get('belief_entropy', 0.0) for r in records]
+    acts = [r.get('action', 'STAY') for r in records]
+
+    # Line segments colored by entropy
+    points = np.array([xs, ys]).T.reshape(-1, 1, 2)
+    segments = np.concatenate([points[:-1], points[1:]], axis=1)
+    norm = plt.Normalize(0.0, 2.0)
+    lc = LineCollection(segments, cmap='viridis', norm=norm, linewidth=2.5, alpha=0.9)
+    lc.set_array(np.array(hs[:-1]))
+    line = ax_map.add_collection(lc)
+    cbar = fig.colorbar(line, ax=ax_map, fraction=0.046, pad=0.04)
+    cbar.set_label('Belief Shannon Entropy H(Bel) [bits]', rotation=270, labelpad=15, weight='bold')
+
+    # Mark Start and End
+    ax_map.scatter([xs[0]], [ys[0]], c='blue', s=120, marker='o', edgecolors='black', label='Start (Spawn)', zorder=5)
+    ax_map.scatter([xs[-1]], [ys[-1]], c='red', s=120, marker='s', edgecolors='black', label='End of Run', zorder=5)
+
+    # Detect Node Spawns and Loop Closures
+    prev_nodes = set()
+    spawn_points = []
+    for i, r in enumerate(records):
+        b = r.get('belief_distribution', {})
+        known = {k for k in b if k != '-1'}
+        new_in_step = known - prev_nodes
+        if new_in_step:
+            for nid in sorted(new_in_step):
+                spawn_points.append((xs[i], ys[i], nid, hs[i]))
+            prev_nodes.update(new_in_step)
+
+    for sx, sy, nid, sh in spawn_points:
+        ax_map.scatter([sx], [sy], c='gold', s=180, marker='*', edgecolors='black', zorder=6)
+        ax_map.annotate(f'N_{nid}', (sx, sy), textcoords='offset points', xytext=(8, 8),
+                        fontsize=9, weight='bold', color='darkred',
+                        bbox=dict(boxstyle='round,pad=0.2', facecolor='yellow', alpha=0.8, edgecolor='black', lw=0.5))
+
+    ax_map.scatter([], [], c='gold', s=180, marker='*', edgecolors='black', label='Topological Node Spawn')
+
+    ax_map.set_title('(A) Physical Trajectory & Cognitive State Evolution\n(Color = Shannon Entropy, Stars = Node Discoveries)', fontsize=11, weight='bold')
+    ax_map.set_xlabel('World X (m)')
+    ax_map.set_ylabel('World Y (m)')
+    ax_map.legend(loc='upper right', fontsize=8)
+    ax_map.set_aspect('equal')
+    ax_map.grid(True, linestyle=':', alpha=0.5)
+
+    # 2. Right: Dual Profile: Shannon Entropy vs Discretized Qualitative Actions
+    ts = np.arange(len(records))
+    ax_profile.plot(ts, hs, color='darkviolet', linewidth=2.0, label='Entropy H(Bel)')
+    ax_profile.axhline(1.2, color='crimson', linestyle='--', linewidth=1.5, label='Disambiguation Threshold (1.2 bit)')
+    ax_profile.fill_between(ts, 0, hs, color='darkviolet', alpha=0.15)
+
+    ax_profile.set_xlabel('Simulation Step (Tick)')
+    ax_profile.set_ylabel('Shannon Entropy (bits)', color='darkviolet', weight='bold')
+    ax_profile.tick_params(axis='y', labelcolor='darkviolet')
+    ax_profile.set_ylim(-0.05, max(max(hs) + 0.3, 2.2))
+    ax_profile.grid(True, linestyle=':', alpha=0.5)
+
+    # Secondary axis for actions
+    ax_act = ax_profile.twinx()
+    act_names = ['STAY', 'FORWARD', 'BACKWARD', 'TURN_LEFT', 'TURN_RIGHT']
+    act_to_val = {a: i for i, a in enumerate(act_names)}
+    act_vals = [act_to_val.get(a, 0) for a in acts]
+    ax_act.step(ts, act_vals, color='teal', linewidth=1.2, alpha=0.7, where='mid', label='Action')
+    ax_act.set_yticks(range(len(act_names)))
+    ax_act.set_yticklabels(act_names, fontsize=8)
+    ax_act.set_ylabel('Executed Qualitative Action', color='teal', weight='bold')
+    ax_act.tick_params(axis='y', labelcolor='teal')
+    ax_act.set_ylim(-0.5, 4.5)
+
+    ax_profile.set_title('(B) Uncertainty Collapse vs Information-Theoretic Action Selection', fontsize=11, weight='bold')
+
+    lines_1, labels_1 = ax_profile.get_legend_handles_labels()
+    lines_2, labels_2 = ax_act.get_legend_handles_labels()
+    ax_profile.legend(lines_1 + lines_2, labels_1 + labels_2, loc='upper left', fontsize=8)
+
+    plt.tight_layout()
+    out_png = FIGURES_DIR / "fig5_cartesian_semantic_trajectory.png"
+    out_pdf = FIGURES_DIR / "fig5_cartesian_semantic_trajectory.pdf"
+    plt.savefig(out_png, dpi=300)
+    plt.savefig(out_pdf)
+    plt.close()
+    print(f"[PLOT] Generated: {out_png.name} & {out_pdf.name}")
+
 def generate_all_thesis_plots() -> None:
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     data = load_benchmark_data()
@@ -323,7 +444,8 @@ def generate_all_thesis_plots() -> None:
     plot_fig2_permanence_survival(data)
     plot_fig3_entropy_comparison(data)
     plot_fig4_graph_topology_comparison(data)
-    print("[INFO] All 4 thesis figures generated successfully in PNG (300 DPI) and PDF formats.\n")
+    plot_fig5_cartesian_semantic_trajectory(data)
+    print("[INFO] All 5 thesis figures generated successfully in PNG (300 DPI) and PDF formats.\n")
 
 if __name__ == "__main__":
     generate_all_thesis_plots()

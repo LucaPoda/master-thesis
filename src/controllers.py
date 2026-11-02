@@ -156,6 +156,10 @@ class ActiveExplorationController(BaseController):
        and traverse candidate topological transitions.
     3. Kinematic Obstacle Avoidance:
        Detects kinematic stalling/blocking during forward movement and executes corrective rotations (TURN_RIGHT).
+
+    Theoretical Justification:
+      Replaces metric frontier exploration (Yamauchi 1997) with cognitive entropy reduction.
+      See `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Section 7).
     """
     def __init__(
         self,

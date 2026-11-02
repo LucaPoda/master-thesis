@@ -138,7 +138,7 @@ The repository includes an end-to-end benchmarking and plotting pipeline designe
 # 1. Execute the 3-way comparative benchmark suite across environments
 python scripts/run_benchmarks.py
 
-# 2. Generate high-resolution publication figures (300 DPI PNG & vector PDF)
+# 2. Generate publication figures (300 DPI PNG & vector PDF)
 python scripts/generate_thesis_plots.py
 ```
 
@@ -147,8 +147,37 @@ Generated plots are placed in `docs/04_thesis_report/figures/`:
 *   `fig2_permanence_survival.png`: Object permanence empirical track survival under consecutive VLM dropouts.
 *   `fig3_entropy_comparison.png`: Shannon belief entropy trajectory: Passive Sweep vs. Active Information-Theoretic Exploration.
 *   `fig4_graph_topology_comparison.png`: Topological graph compaction: Raw Baseline over-segmentation vs. Proposed System structure.
+*   `fig5_cartesian_semantic_trajectory.png`: Hybrid Cartesian-Semantic Trajectory & Shannon Entropy Action Profile.
 
-For full mathematical proofs, algorithm definitions, and defense justifications, see the [Thesis Methodology & Results Report](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/methodology_and_results.md).
+### 5. Interactive Jupyter Evaluation Notebook (`notebooks/evaluation.ipynb`)
+
+An interactive notebook is provided for fast exploration, metric extraction, and on-demand visualization:
+
+1. Launch Jupyter Lab or Notebook:
+   ```bash
+   jupyter notebook notebooks/evaluation.ipynb
+   ```
+2. In the top configuration cell, select between two operational modes:
+   *   **`RUN_MODE = "EXISTING"`**: Specify `TARGET_RUN_ID` (or leave `None` to automatically inspect the most recent run from `log/last_run.txt`).
+   *   **`RUN_MODE = "NEW"`**: Configure parameters (`MAP_TYPE = "procedural"`, `NUM_ROOMS = 3`, `COMPLEXITY_LEVEL = 2`, `CONTROLLER_TYPE = "explore"`, `MAX_TICKS = 150`, `HEADLESS = True`). Running the cell executes the headless simulation dynamically.
+3. **Dynamic Plotting & Persistence:**
+   The notebook calculates all metrics and dynamically outputs and saves all 5 academic figures directly into the specific run folder (`log/<RUN_ID>/`):
+   - `map_and_trajectory.png`: 2D environment floorplan with physical path overlay.
+   - `filter_confidence.png`: Belief evolution $\mathrm{Bel}_t(N_k)$ over time and loop closure verification.
+   - `phase3_quantitative_analysis.png`: 3-panel figure showing Jaccard stability, Shannon entropy, and qualitative actions.
+   - `cartesian_semantic_trajectory.png`: Ground-truth 2D path colored by Shannon entropy with node discovery stars and action timeline.
+   - `topological_graph.png`: Discovered topological scene graph with action-labeled directed edges.
+
+## 📚 Academic Documentation & Research Foundations
+
+- [Thesis Methodology & Results Report](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/methodology_and_results.md): Complete research paper draft with empirical benchmark results, ablation tables, and oral defense guides.
+- [Theoretical Foundations & Deep Q&A](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/theoretical_foundations_and_qa.md): In-depth mathematical justifications:
+  - Subsumption of continuous camera noise into discrete VLM error modes.
+  - Analytical and cognitive proof of $N_p = 5$ frames ($500\text{ ms}$) permanence window.
+  - Generalization of egocentric qualitative reasoning to full 6-DOF motion.
+  - Recursive Discrete Topological Bayes Filter formalization.
+  - Mathematical proof why Jaccard $\ge 0.70$ demands $>82.4\%$ scene overlap for loop closures.
+  - Information-theoretic active perception via Shannon entropy.
 
 ## 🎮 Simulation Controls
 
