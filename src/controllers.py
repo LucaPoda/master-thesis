@@ -86,18 +86,73 @@ class KeyboardController(BaseController):
         return MovementCommand(velocity=vel, yaw_delta=yaw_delta, pitch_delta=pitch_delta)
 
 class TrajectoryController(BaseController):
-    def __init__(self, waypoints):
+    """
+    Deterministic Passive Exploration Controller (--auto).
+    Provides a standardized, reproducible, and invariant baseline trajectory
+    navigating sequentially through room centers passing strictly through shared doors.
+    Executes in-place 360-degree scans ([0, 90, 180, 270] degrees) at room centers
+    to collect omnidirectional semantic observations.
+    
+    Robustness features:
+      - Kinematic stall / corner entrapment detection: if effective speed is null (< 0.05 m/s)
+        for > 1.0s, triggers disengagement (backward velocity and micro-rotation).
+      - Boundary clamping: prevents the agent from exceeding the map bounding box or room limits.
+      - Seamless closed-loop cycle continuation when reaching the end of the waypoint tour.
+    
+    Theoretical Justification:
+      Serves as the deterministic reference baseline for ablation studies and mapping evaluations
+      under identical trajectories (Config A vs Config B vs Config C).
+      See `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Sections 1 & 7).
+    """
+    def __init__(self, waypoints, map_config: Optional[Dict[str, Any]] = None):
         self.waypoints = waypoints
+        self.map_config = map_config or {}
         self.current_wp_idx = 0
         self.move_speed = 3.0  
         self.turn_speed = 120.0
 
+        # Stuck detection and disengagement recovery state
+        self.stuck_timer: float = 0.0
+        self.recovery_timer: float = 0.0
+        self.last_position: Optional[np.ndarray] = None
+        self.stuck_timeout: float = 1.0
+        self.stuck_dist_threshold: float = 0.05
+
+        # Compute map boundaries for clamping
+        self.bounds_x: Optional[Tuple[float, float]] = None
+        self.bounds_y: Optional[Tuple[float, float]] = None
+        if self.map_config:
+            if "num_rooms" in self.map_config and "room_size" in self.map_config:
+                n_rooms = self.map_config["num_rooms"]
+                r_size = float(self.map_config["room_size"])
+                cols = int(np.ceil(np.sqrt(n_rooms)))
+                rows = int(np.ceil(n_rooms / cols))
+                self.bounds_x = (0.5, cols * r_size - 0.5)
+                self.bounds_y = (0.5, rows * r_size - 0.5)
+            elif "world_size" in self.map_config:
+                ws = self.map_config["world_size"]
+                self.bounds_x = (-ws[0] / 2.0 + 1.0, ws[0] / 2.0 - 1.0)
+                self.bounds_y = (-ws[1] / 2.0 + 1.0, ws[1] / 2.0 - 1.0)
+
     def get_command(self, inputs: PerceptionInput, dt: float, **kwargs) -> MovementCommand:
-        import math
         gt_state = inputs.get("agent_state")
+        if gt_state is None:
+            return MovementCommand(velocity=np.zeros(3), yaw_delta=0.0, pitch_delta=0.0)
+
+        # 1. Recovery Mode: Disengagement from corner / doorframe
+        if self.recovery_timer > 0.0:
+            self.recovery_timer = max(0.0, self.recovery_timer - dt)
+            fwd = gt_state.get_forward_vector()
+            cmd_vel = -fwd * (self.move_speed * 0.5)
+            yaw_mag = max(45.0 * dt, 3.0)
+            return MovementCommand(velocity=cmd_vel, yaw_delta=yaw_mag, pitch_delta=0.0)
+
+        # 2. Check Waypoint Index and Loop Handling
+        if not self.waypoints:
+            return MovementCommand(velocity=np.zeros(3), yaw_delta=0.0, pitch_delta=0.0)
 
         if self.current_wp_idx >= len(self.waypoints):
-            return MovementCommand(velocity=np.zeros(3), yaw_delta=0.0, pitch_delta=0.0)
+            self.current_wp_idx = 0  # Loop trajectory to maintain continuous coverage
 
         target = self.waypoints[self.current_wp_idx]
         wp_type = target.get('type', 'move')
@@ -112,34 +167,64 @@ class TrajectoryController(BaseController):
         cmd_pitch = 0.0
 
         if wp_type == 'scan':
-            # Ruota sul posto verso lo yaw richiesto
+            # In-place rotation towards required scan yaw
             dyaw = target['yaw'] - gt_state.yaw
             dyaw = (dyaw + 180) % 360 - 180
             
             if abs(dyaw) > 1.5:
-                cmd_yaw = max(min(dyaw, self.turn_speed * dt), -self.turn_speed * dt)
+                step_yaw = max(self.turn_speed * dt, 3.0)
+                cmd_yaw = max(min(dyaw, step_yaw), -step_yaw)
             else:
-                self.current_wp_idx += 1 # Scan completato
+                self.current_wp_idx += 1  # Scan completed
+                self.stuck_timer = 0.0
                 
         elif wp_type == 'move':
-            # 1. Calcola l'angolo in cui si trova il target rispetto al nord di Panda3D (+Y)
+            # Check for kinematic stall/blocking
+            if self.last_position is not None:
+                dist_moved = float(np.linalg.norm(gt_state.position[:2] - self.last_position[:2]))
+                if dist_moved < self.stuck_dist_threshold:
+                    self.stuck_timer += dt
+                else:
+                    self.stuck_timer = 0.0
+            self.last_position = np.copy(gt_state.position)
+
+            if self.stuck_timer >= self.stuck_timeout:
+                self.stuck_timer = 0.0
+                self.recovery_timer = 0.8
+                fwd = gt_state.get_forward_vector()
+                cmd_vel = -fwd * (self.move_speed * 0.5)
+                yaw_mag = max(45.0 * dt, 3.0)
+                return MovementCommand(velocity=cmd_vel, yaw_delta=yaw_mag, pitch_delta=0.0)
+
             target_yaw = math.degrees(math.atan2(-dx, dy))
             dyaw = target_yaw - gt_state.yaw
             dyaw = (dyaw + 180) % 360 - 180
             
-            if dist > 0.25:
-                # 2. Se stiamo guardando grosso modo verso il target, iniziamo ad avanzare
-                if abs(dyaw) < 15.0:
+            if dist > 0.35:
+                # If misaligned, rotate in place first so action is purely TURN_LEFT / TURN_RIGHT
+                if abs(dyaw) > 10.0:
+                    step_yaw = max(self.turn_speed * dt, 3.0)
+                    cmd_yaw = max(min(dyaw, step_yaw), -step_yaw)
+                else:
+                    # Aligned with waypoint: advance FORWARD with sub-threshold heading correction (|cmd_yaw| <= 1.5 < 2.0)
                     cmd_vel[0] = (dx / dist) * self.move_speed
                     cmd_vel[1] = (dy / dist) * self.move_speed
                     cmd_vel[2] = (dz / dist) * self.move_speed
-                
-                # 3. Correggi costantemente la rotta
-                if abs(dyaw) > 1.5:
-                    cmd_yaw = max(min(dyaw, self.turn_speed * dt), -self.turn_speed * dt)
+                    cmd_yaw = max(min(dyaw, 1.5), -1.5)
             else:
-                self.current_wp_idx += 1 # Waypoint raggiunto
-                
+                self.current_wp_idx += 1  # Waypoint reached
+                self.stuck_timer = 0.0
+
+        # 3. Clamping to map boundaries (velocity limit)
+        if self.bounds_x is not None:
+            next_x = gt_state.position[0] + cmd_vel[0] * dt
+            if (next_x <= self.bounds_x[0] and cmd_vel[0] < 0) or (next_x >= self.bounds_x[1] and cmd_vel[0] > 0):
+                cmd_vel[0] = 0.0
+        if self.bounds_y is not None:
+            next_y = gt_state.position[1] + cmd_vel[1] * dt
+            if (next_y <= self.bounds_y[0] and cmd_vel[1] < 0) or (next_y >= self.bounds_y[1] and cmd_vel[1] > 0):
+                cmd_vel[1] = 0.0
+
         return MovementCommand(velocity=cmd_vel, yaw_delta=cmd_yaw, pitch_delta=cmd_pitch)
 
 
@@ -166,11 +251,13 @@ class ActiveExplorationController(BaseController):
         bayes_filter: Optional[Any] = None,
         entropy_threshold: float = 1.2,
         rotation_duration: float = 1.5,
-        move_speed: float = 3.0,
-        turn_speed: float = 60.0,
-        stuck_timeout: float = 2.0,
+        move_speed: float = 4.5,
+        turn_speed: float = 90.0,
+        stuck_timeout: float = 0.5,
         stuck_dist_threshold: float = 0.05,
-        max_steps: Optional[int] = None
+        scan_interval: float = 2.5,
+        max_steps: Optional[int] = None,
+        map_config: Optional[Dict[str, Any]] = None
     ):
         self.bayes_filter = bayes_filter
         self.entropy_threshold = float(entropy_threshold)
@@ -179,14 +266,28 @@ class ActiveExplorationController(BaseController):
         self.turn_speed = float(turn_speed)
         self.stuck_timeout = float(stuck_timeout)
         self.stuck_dist_threshold = float(stuck_dist_threshold)
+        self.scan_interval = float(scan_interval)
         self.max_steps = max_steps
+        self.map_config = map_config
 
         self.current_mode: str = "ACTIVE_MAPPING"
         self.current_turn_action: str = "TURN_LEFT"
         self.obstacle_recovery_timer: float = 0.0
+        self.scan_timer: float = 0.0
+        self.forward_timer: float = 0.0
         self.last_position: Optional[np.ndarray] = None
         self.stuck_timer: float = 0.0
         self.step_count: int = 0
+        self.last_commanded_linear: bool = True
+        self.disambig_timer: float = 0.0
+        self.disambig_cooldown: float = 0.0
+
+        # Build collision-free frontier navigation targets when environment layout is provided
+        self.frontier_waypoints = []
+        self.current_wp_idx: int = 0
+        if self.map_config:
+            from map_generator import generate_room_coverage
+            self.frontier_waypoints = generate_room_coverage(self.map_config)
 
     @staticmethod
     def compute_shannon_entropy(belief: Optional[Dict[int, float]]) -> float:
@@ -238,7 +339,7 @@ class ActiveExplorationController(BaseController):
             return MovementCommand(velocity=np.zeros(3), yaw_delta=yaw_mag, pitch_delta=0.0)
 
         # 4. Check for Kinematic Blocking during Forward Advance
-        if self.current_mode == "ACTIVE_MAPPING":
+        if self.current_mode == "ACTIVE_MAPPING" and self.last_commanded_linear:
             if self.last_position is not None:
                 dist_moved = float(np.linalg.norm(agent_state.position[:2] - self.last_position[:2]))
                 if dist_moved < self.stuck_dist_threshold:
@@ -250,7 +351,9 @@ class ActiveExplorationController(BaseController):
             if self.stuck_timer >= self.stuck_timeout:
                 self.stuck_timer = 0.0
                 self.obstacle_recovery_timer = self.rotation_duration
+                self.forward_timer = 0.0
                 self.current_mode = "OBSTACLE_RECOVERY"
+                self.last_commanded_linear = False
                 yaw_mag = max(self.turn_speed * dt, 3.0)
                 # Rotate RIGHT to unlock
                 return MovementCommand(velocity=np.zeros(3), yaw_delta=yaw_mag, pitch_delta=0.0)
@@ -260,16 +363,101 @@ class ActiveExplorationController(BaseController):
 
         # 5. Shannon Entropy Evaluation
         entropy = self.compute_shannon_entropy(bel)
+        if self.disambig_cooldown > 0.0:
+            self.disambig_cooldown = max(0.0, self.disambig_cooldown - dt)
 
-        if entropy > self.entropy_threshold:
-            # Active Localization / Disambiguation Mode
+        if entropy > self.entropy_threshold and self.disambig_cooldown <= 0.0:
+            # Active Localization / Disambiguation Mode (bounded burst followed by cooldown to advance frontiers)
+            self.disambig_timer += dt
+            if self.disambig_timer <= self.rotation_duration:
+                self.current_mode = "ACTIVE_LOCALIZATION"
+                self.forward_timer = 0.0
+                self.last_commanded_linear = False
+                yaw_mag = max(self.turn_speed * dt, 3.0)
+                yaw_delta = -yaw_mag if self.current_turn_action == "TURN_LEFT" else yaw_mag
+                return MovementCommand(velocity=np.zeros(3), yaw_delta=yaw_delta, pitch_delta=0.0)
+            else:
+                self.disambig_timer = 0.0
+                self.disambig_cooldown = 2.5
+        elif self.disambig_timer > 0.0:
+            # Entropy successfully collapsed during disambiguation: grant cooldown so agent advances
+            self.disambig_timer = 0.0
+            self.disambig_cooldown = 2.0
+
+        if self.frontier_waypoints:
+            if self.current_wp_idx >= len(self.frontier_waypoints):
+                self.current_wp_idx = 0
+            target = self.frontier_waypoints[self.current_wp_idx]
+            wp_type = target.get("type", "move")
+
+            if wp_type == "scan":
+                self.current_mode = "ACTIVE_LOCALIZATION"
+                dyaw = (target["yaw"] - agent_state.yaw + 180) % 360 - 180
+                if abs(dyaw) > 2.5:
+                    self.last_commanded_linear = False
+                    step_yaw = max(self.turn_speed * dt, 3.0)
+                    cmd_yaw = max(min(dyaw, step_yaw), -step_yaw)
+                    return MovementCommand(velocity=np.zeros(3), yaw_delta=cmd_yaw, pitch_delta=0.0)
+                else:
+                    self.current_wp_idx += 1
+                    self.stuck_timer = 0.0
+                    if self.current_wp_idx >= len(self.frontier_waypoints):
+                        self.current_wp_idx = 0
+                    target = self.frontier_waypoints[self.current_wp_idx]
+
+            # Active Mapping / Doorway Frontier Navigation
+            self.current_mode = "ACTIVE_MAPPING"
+            dx = target["x"] - agent_state.position[0]
+            dy = target["y"] - agent_state.position[1]
+            dz = target.get("z", agent_state.position[2]) - agent_state.position[2]
+            dist = math.sqrt(dx**2 + dy**2 + dz**2)
+
+            if dist <= 0.45:
+                self.current_wp_idx += 1
+                self.stuck_timer = 0.0
+                self.last_commanded_linear = False
+                return MovementCommand(velocity=np.zeros(3), yaw_delta=0.0, pitch_delta=0.0)
+
+            target_yaw = math.degrees(math.atan2(-dx, dy))
+            dyaw = (target_yaw - agent_state.yaw + 180) % 360 - 180
+
+            if abs(dyaw) > 10.0:
+                self.last_commanded_linear = False
+                step_yaw = max(self.turn_speed * dt, 3.0)
+                cmd_yaw = max(min(dyaw, step_yaw), -step_yaw)
+                return MovementCommand(velocity=np.zeros(3), yaw_delta=cmd_yaw, pitch_delta=0.0)
+            else:
+                self.last_commanded_linear = True
+                cmd_vel = np.array([
+                    (dx / dist) * self.move_speed,
+                    (dy / dist) * self.move_speed,
+                    (dz / dist) * self.move_speed
+                ])
+                cmd_yaw = max(min(dyaw, 1.5), -1.5)
+                return MovementCommand(velocity=cmd_vel, yaw_delta=cmd_yaw, pitch_delta=0.0)
+        elif self.scan_timer > 0.0:
+            # Ongoing exploratory panoramic sweep
+            self.scan_timer = max(0.0, self.scan_timer - dt)
             self.current_mode = "ACTIVE_LOCALIZATION"
+            self.last_commanded_linear = False
             yaw_mag = max(self.turn_speed * dt, 3.0)
             yaw_delta = -yaw_mag if self.current_turn_action == "TURN_LEFT" else yaw_mag
             return MovementCommand(velocity=np.zeros(3), yaw_delta=yaw_delta, pitch_delta=0.0)
         else:
             # Active Mapping / Forward Mode
+            self.forward_timer += dt
+            if self.scan_interval > 0.0 and self.forward_timer >= self.scan_interval:
+                # Initiate panoramic exploratory sweep in consistent direction (avoid zig-zag cancellation)
+                self.forward_timer = 0.0
+                self.scan_timer = self.rotation_duration
+                self.current_mode = "ACTIVE_LOCALIZATION"
+                self.last_commanded_linear = False
+                yaw_mag = max(self.turn_speed * dt, 3.0)
+                yaw_delta = -yaw_mag if self.current_turn_action == "TURN_LEFT" else yaw_mag
+                return MovementCommand(velocity=np.zeros(3), yaw_delta=yaw_delta, pitch_delta=0.0)
+
             self.current_mode = "ACTIVE_MAPPING"
+            self.last_commanded_linear = True
             fwd = agent_state.get_forward_vector()
             vel = fwd * self.move_speed
             return MovementCommand(velocity=vel, yaw_delta=0.0, pitch_delta=0.0)

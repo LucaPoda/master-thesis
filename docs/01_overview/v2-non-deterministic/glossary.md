@@ -1,12 +1,14 @@
-# Glossary
+# Glossary (v2 Pure Topological & Metric-Free Semantic SLAM)
 
-*   **Semantic Scene Graph**: A topological map where nodes represent distinct semantic states (what is visible and how objects relate to each other) rather than specific metric coordinates.
-*   **SemanticState**: A hashable, immutable snapshot combining a set of currently visible object IDs and their `SpatialRelation`s.
-*   **Ego-Centric Frame**: A coordinate system relative to the agent's current position and orientation (Yaw/Pitch), as opposed to an Allocentric (world-fixed) frame.
-*   **Frustum Culling**: A mathematical 3D rendering and perception technique. It uses 6 bounding planes (Near, Far, Left, Right, Top, Bottom) extending from the camera to determine exactly which objects intersect the agent's field of view.
-*   **PerceptionInput**: An untyped, flexible data buffer used in this architecture to mimic ROS (Robot Operating System) publisher/subscriber mechanics.
-*   **Procedural Map Generation**: The algorithmic creation of structured 3D environments (rooms, walls, furniture) with varying density and complexity to stress-test spatial reasoning algorithms without relying on hardcoded layouts.
-*   **SimulationCoordinator**: The root application composer responsible for dependency injection, configuration loading, and orchestrating the execution order of the simulation loop.
-*   **Noisy Perception**: Simulated visual data that mimics real-world sensor imperfections, incorporating update frequency caps, distance-based quadratic spatial deviations (Gaussian noise), and false negatives based on confidence thresholds.
-*   **OdometrySystem**: A decoupled perception module that simulates hardware movement sensors (IMU/encoders) by injecting drift and Gaussian noise into the physical ground truth deltas to maintain the agent's flawed "believed state".
-*   **TelemetryLogger**: A decoupled data pipeline that captures and exports time-series JSONL data comparing the engine's absolute ground truth with the agent's noisy internal state for comparative analysis.
+*   **Semantic Scene Graph (SSG)**: A pure topological map $\mathcal{G} = (\mathcal{V}, \mathcal{E})$ where nodes $N_k \in \mathcal{V}$ represent consolidated qualitative semantic places and directed edges $(N_i, N_j, a_t) \in \mathcal{E}$ encode qualitative motor transitions rather than Cartesian coordinates.
+*   **SemanticState**: A hashable, immutable snapshot combining a set of currently visible object IDs ($\mathcal{O}_t$) and their qualitative `SpatialRelation`s ($\mathcal{R}_t$).
+*   **Ego-Centric Frame**: A qualitative directional reference frame relative to the agent's current camera heading (Yaw/Pitch), contrasted with view-invariant structural domains (vertical contact/suspension and proximity).
+*   **Frustum Culling & Line-of-Sight Occlusion**: A 3D optical perception model using 6 bounding planes (Near, Far, Left, Right, Top, Bottom) combined with 2D Liang-Barsky wall raycasting to determine which landmarks are strictly visible without cross-room wall penetration.
+*   **VLMPerceptionSystem**: Stochastic perception module emulating a Vision-Language Model by injecting discrete symbolic noise: object dropouts (`object_drop_prob = 0.10`), relation dropouts (`relation_drop_prob = 0.15`), and antipodal relation swaps (`relation_swap_prob = 0.05`).
+*   **SemanticTemporalFilter (Working Memory)**: Short-term memory layer implementing a 4-state hysteresis track manager (*Tentative, Confirmed, Coasting, Deleted*) for Object Permanence ($N_p = 5$ frames) and sliding-window majority voting ($W = 5$) for relational consensus.
+*   **RelationalInferenceEngine**: Qualitative Spatial Reasoning (QSR) deductive module computing symmetric inverses and directional transitive closures (RCC-8 / Freksa composition tables), plus post-localization out-of-sight node memory enrichment.
+*   **QualitativeActionModel**: Discretizer mapping continuous velocity commands $(\mathbf{v}, \Delta \psi)$ into symbolic action equivalence classes (`STAY`, `FORWARD`, `BACKWARD`, `TURN_LEFT`, `TURN_RIGHT`).
+*   **SpatialConsistencyValidator**: Egocentric kinematic consistency validator based on Freksa's conceptual neighborhoods, computing a likelihood gating penalty $\kappa = \max(0.10, 1.0 - 0.30 \, \xi_t)$ when relational transitions contradict executed actions.
+*   **TopologicalBayesFilter**: Recursive discrete Hidden Markov Model estimating the categorical posterior belief $\text{Bel}_t$ over known nodes $\{N_1, \dots, N_K\}$ and the frontier discovery hypothesis `NEW_NODE (-1)`.
+*   **ActiveExplorationController**: Autonomous information-theoretic controller guided by Shannon Entropy $H(\text{Bel}_t)$, switching between in-place disambiguation rotations ($H > 1.2\text{ bit}$) and collision-free doorway frontier mapping ($H \le 1.2\text{ bit}$).
+*   **TelemetryLogger**: Decoupled JSONL telemetry pipeline capturing ground-truth pose, executed qualitative actions, posterior belief distributions, Shannon entropy, and the 4 perceptual stages (`gt_semantic`, `raw_vlm`, `filtered_vlm`, `inferred_vlm`).

@@ -14,9 +14,10 @@ from panda3d.core import (
 class GraphicEngine(ShowBase):
     def __init__(self, view_config, sensor_config, headless=False):
         if headless:
-            loadPrcFileData("", "window-type offscreen")
-            
-        super().__init__()
+            loadPrcFileData("", "window-type none")
+            super().__init__(windowType="none")
+        else:
+            super().__init__()
         
         # Variabili di stato per i Layer visivi
         self.show_gt = True
@@ -31,9 +32,10 @@ class GraphicEngine(ShowBase):
             # Toggle visivi
             self.accept("g", self.toggle_gt)
             self.accept("p", self.toggle_perception)
+            self.disableMouse()
+            if getattr(self, "camLens", None) is not None:
+                self.camLens.setFov(view_config["global_fov"])
             
-        self.disableMouse()
-        self.camLens.setFov(view_config["global_fov"])
         self.mouse_locked = False
         self.headless = headless
         
@@ -45,7 +47,10 @@ class GraphicEngine(ShowBase):
         self.render_nodes = {}
         self.agent_node = NodePath("AgentVisual")
         self.agent_node.reparentTo(self.render)
-        self.camera.reparentTo(self.agent_node)
+        if getattr(self, "camera", None) is None or self.camera.isEmpty():
+            self.camera = self.agent_node.attachNewNode("camera")
+        else:
+            self.camera.reparentTo(self.agent_node)
 
         # Physical System and Collisions
         self.cTrav = CollisionTraverser()

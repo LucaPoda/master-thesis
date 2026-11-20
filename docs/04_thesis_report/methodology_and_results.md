@@ -134,7 +134,7 @@ While ground rovers operate predominantly in planar $SE(2)$ ($\text{FORWARD}, \t
 The Freksa qualitative consistency calculus is thus morphology-agnostic: physical actuation vectors map deterministically to expected sign changes in egocentric bearing quadrants.
 
 We define an observation credibility penalty $\kappa \in (0, 1.0]$ based on the detected contradiction count $\xi_t$:
-$$\kappa(Z_t \mid Z_{t-1}, a_{t-1}) = \exp\left( - \lambda \, \xi_t \right), \quad \lambda = 0.5$$
+$$\kappa(Z_t \mid Z_{t-1}, a_{t-1}) = \max\left( \kappa_{\min}, \; 1.0 - \lambda \, \xi_t \right), \quad \lambda = 0.30, \; \kappa_{\min} = 0.10$$
 
 ---
 
@@ -205,25 +205,29 @@ The experimental validation compares three configurations across two environment
 - **Suite 1 (Default Structured Map):** 1-room structured environment with platform, suspended arch, alignment grid, and proximity clusters.
 - **Suite 2 (Procedural Multi-Room Map):** 2-room environment with procedural clusters and hallway transitions (Level 2, Seed 42).
 
-Ablation configurations tested for 150 ticks each:
-- **Config A (Raw Baseline):** Instantaneous perception ($N_p = 0, N_c = 1$), consistency gating disabled, passive rigid sweep (`--auto`).
-- **Config B (Temporal Only):** Working memory active ($N_p = 5, N_c = 2$), consistency gating disabled, passive rigid sweep (`--auto`).
-- **Config C (Full Proposed System):** Working memory active ($N_p = 5, N_c = 2$), Freksa consistency gating active, relational inference active, active entropy exploration (`--explore`).
+Ablation configurations tested across both standard 150-tick suites (`scripts/run_benchmarks.py`) and the identical-map 4-room 500-tick evaluation (`seed=42`):
+- **Config A (Raw Baseline):** Instantaneous perception ($N_p = 0, N_c = 1, W = 1$), consistency gating disabled, inference disabled, passive rigid sweep (`--auto`).
+- **Config B (Temporal Only):** Working memory active ($N_p = 5, N_c = 2, W = 5$), consistency gating disabled, inference disabled, passive rigid sweep (`--auto`). *(Isolates working memory vs Config A on the exact same trajectory).*
+- **Config B+ (Full Perception, Passive Path):** Working memory active ($N_p = 5, N_c = 2, W = 5$), Freksa consistency gating active, deductive relational inference active, passive rigid sweep (`--auto`). *(Isolates Freksa gating + inference vs Config B on the exact same trajectory).*
+- **Config C (Full Proposed System):** Identical perception stack to Config B+, with active entropy-guided exploration (`--explore`). *(Isolates ONLY active vs passive exploration vs Config B+).*
 
-### 3.1 Quantitative Benchmark Summary Table
+### 3.1 Controlled 4-Room Single-Variable Ablation (Identical Map, 500 Ticks, Seed 42)
 
-| Evaluation Suite | Architecture Configuration | Consecutive Flickering Rate ($1 - \bar{J}$) | Flickering Reduction (%) | Object Permanence Recall (%) | Inconsistency Gating Rate (%) | Over-Segmentation Index ($N / N_{\text{rooms}}$) | Mean Belief Entropy $\bar{H}$ (bits) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Default Map** (1 Room) | **Config A** (Raw Baseline) | 0.4532 | 0.0% | 0.0% (0 / 132) | 0.0% | 2.00 | 0.8490 bit |
-| | **Config B** (Temporal Only) | **0.0988** | **+78.2%** | **97.8%** (131 / 134) | 0.0% | 2.00 | 0.7841 bit |
-| | **Config C** (Proposed Full) | **0.1294** | **+71.5%** | **98.7%** (146 / 148) | **11.3%** (17 steps) | **2.00** | **0.7609 bit** |
-| **Procedural Map** (2 Rooms) | **Config A** (Raw Baseline) | 0.4599 | 0.0% | 0.0% (0 / 70) | 0.0% | 1.50 | 0.4776 bit |
-| | **Config B** (Temporal Only) | **0.1256** | **+72.7%** | **100.0%** (67 / 67) | 0.0% | 1.00 | 0.4261 bit |
-| | **Config C** (Proposed Full) | **0.1324** | **+71.2%** | **99.0%** (101 / 102) | **6.7%** (10 steps) | **2.00** | 0.7713 bit |
+| Configuration (`4-Room, 500 ticks`) | Path Length / Return to Start | Flickering Rate ($1 - \bar{J}$) | Permanence Recall (%) | Freksa Gated Steps | Relation Recall vs GT | Nodes / Edges (Oracle = 33–35) | Verified Loop Closures |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Config A** (Raw Baseline, `--auto`) | 89.7 m (`[11.1, 9.3]`) | 0.4005 | 0.0% | 0.0% (0 / 500) | 78.7% | 79 / 78 (Over-seg) | 0 |
+| **Config B** (+Temporal, `--auto`) | 89.7 m (`[11.1, 9.3]`) | **0.1653** (-58.7%) | **89.9%** | 0.0% (0 / 500) | 82.9% | **34 / 33** (-57.0% nodes) | 0 |
+| **Config B+** (+Gat/Inf, `--auto`) | 89.7 m (`[11.1, 9.3]`) | **0.1600** (-60.0%) | **86.8%** | **15.0%** (75 / 500) | **86.5%** | 37 / 37 | 1 |
+| **Config C** (+Active, `--explore`) | 88.2 m (**`[10.0, 10.0]` Closed**) | 0.1803 (-55.0%) | 85.8% | **16.6%** (83 / 500) | **86.3%** | **33 / 37** (-58.2% vs A) | **8** |
 
 ---
 
-### 3.2 Analytical Commentary on Thesis Figures
+### 3.2 Post-Hoc Ground Truth Oracle Replay (`run_20261119_202445`)
+Replaying the exact 500-tick trajectory of `Config C` with noiseless `gt_semantic` observations yields **35 Oracle viewpoint nodes / 40 edges** against **33 nodes / 37 edges** in the noisy run (94.3% structural granularity match). Geometric ground-truth auditing of the late loop closures ($t \ge 400$, 6 events on `N3, N4, N30`) confirms a mean physical return distance of **$\Delta d = 0.002\text{ m}$**. Against instantaneous single-frame `gt_semantic`, deductive inference boosts **Relation Recall from 78.6% (`raw_vlm`) to 86.3% (`inferred_vlm`)**, while the $N_p = 5$ frame working memory introduces an expected exit-latency trade-off during turns (`Object F1`: 0.938 raw vs 0.787 filtered).
+
+---
+
+### 3.3 Analytical Commentary on Thesis Figures
 
 All scientific figures were generated at 300 DPI (PNG and PDF formats) in `docs/04_thesis_report/figures/`:
 

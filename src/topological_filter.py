@@ -68,6 +68,25 @@ class TopologicalBayesFilter:
         self.enable_gating = enable_gating
         self.last_inconsistencies: int = 0
         self.validator = SpatialConsistencyValidator()
+        self.node_age: Dict[int, int] = {}
+
+    def sync_nodes(self, stored_states: Dict[int, SemanticState]) -> None:
+        """
+        Synchronizes the discrete probability space with newly discovered nodes in GraphTracker,
+        transferring the probability mass from NEW_NODE to the newly instantiated node ID.
+        """
+        for node_id in stored_states:
+            if node_id not in self.belief:
+                self.belief[node_id] = self.belief.get(self.NEW_NODE, 1.0)
+                self.belief[self.NEW_NODE] = 0.0
+                self.node_age[node_id] = 0
+
+    def _compute_node_similarity(self, observation: SemanticState, node_state: SemanticState) -> float:
+        """
+        Computes the semantic similarity between the current camera frustum observation
+        and a stored topological node signature using exact set Jaccard Similarity.
+        """
+        return GraphSimilarityMetric.jaccard(observation, node_state)
 
     def predict(
         self,
@@ -172,16 +191,8 @@ class TopologicalBayesFilter:
         if not observation.visible_objects:
             return self.belief
 
-        # =====================================================================
-        # FIX: Sincronizzazione dinamica dello spazio delle probabilità.
-        # Se il GraphTracker ha espanso il grafo creando un nuovo nodo,
-        # lo integriamo nella Belief Distribution travasandogli la probabilità
-        # che prima avevamo assegnato al "NEW_NODE".
-        # =====================================================================
-        for node_id in stored_states:
-            if node_id not in self.belief:
-                self.belief[node_id] = self.belief.get(self.NEW_NODE, 1.0)
-                self.belief[self.NEW_NODE] = 0.0
+        # Synchronize any newly created nodes from GraphTracker
+        self.sync_nodes(stored_states)
                 
         # Calculate consistency penalty factor kappa based on Freksa (1992)
         inconsistencies = self.validator.count_inconsistencies(
@@ -192,18 +203,28 @@ class TopologicalBayesFilter:
         self.last_inconsistencies = inconsistencies
         kappa = self.validator.calculate_penalty(inconsistencies) if self.enable_gating else 1.0
 
+        node_sims: Dict[int, float] = {}
+        for node in self.belief:
+            if node != self.NEW_NODE and node in stored_states:
+                node_sims[node] = self._compute_node_similarity(observation, stored_states[node])
+            elif node != self.NEW_NODE:
+                node_sims[node] = 0.0
+
         new_belief = {}
         
         for node, prob in self.belief.items():
             if node == self.NEW_NODE:
                 # Baseline emission probability for a new, unseen area, gated by consistency
                 likelihood = 0.3 * (kappa if self.enable_gating else 1.0)
+                new_belief[node] = prob * likelihood
             else:
                 # Emission likelihood based on Graph Similarity and consistency gating
-                base_sim = GraphSimilarityMetric.jaccard(observation, stored_states[node])
-                likelihood = base_sim * kappa
-                
-            new_belief[node] = prob * likelihood
+                raw_sim = node_sims.get(node, 0.0)
+                likelihood = raw_sim * kappa
+                # Relocalization / Loop Closure prior recovery when current view strongly matches a known place
+                shared_cnt = len(observation.visible_objects.intersection(stored_states[node].visible_objects)) if node in stored_states else 0
+                eff_prob = max(prob, 0.15) if (self.enable_gating and raw_sim >= 0.55 and shared_cnt >= 2) else prob
+                new_belief[node] = eff_prob * likelihood
             
         self._normalize(new_belief)
         self.belief = new_belief

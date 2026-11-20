@@ -45,7 +45,7 @@ class GraphTracker:
       preventing perceptual aliasing and false topological merges.
       See `docs/04_thesis_report/theoretical_foundations_and_qa.md` (Sections 5 & 6).
     """
-    def __init__(self, consensus_threshold: float = 0.3):
+    def __init__(self, consensus_threshold: float = 0.3, consolidate_turns: bool = True):
         # Maps unique node IDs to their consensus SemanticState
         self.node_states: Dict[int, SemanticState] = {}
         self.edges: EdgeSet = EdgeSet()
@@ -57,6 +57,7 @@ class GraphTracker:
         # Loop Closure and Consensus thresholds
         self.loop_closure_threshold = 0.70
         self.consensus_threshold = consensus_threshold
+        self.consolidate_turns = consolidate_turns
 
         # Evidence accumulators for dynamic node consensus signature
         self.node_visit_counts: Dict[int, int] = defaultdict(int)
@@ -122,8 +123,17 @@ class GraphTracker:
         target_id = None
 
         if best_node == TopologicalBayesFilter.NEW_NODE:
-            if self.current_node_id is None or highest_prob >= 0.5:
-                # Expansion: Create a new semantic node
+            if (
+                self.consolidate_turns
+                and self.current_node_id is not None
+                and action in ("TURN_LEFT", "TURN_RIGHT", "STAY")
+            ):
+                # In-place rotation or stationary scan: consolidate omnidirectional view into current place node
+                target_id = self.current_node_id
+                self._record_evidence(target_id, current_observation)
+                self.node_states[target_id] = self.get_consensus_state(target_id)
+            elif self.current_node_id is None or highest_prob >= 0.35:
+                # Expansion: Create a new semantic node upon translational frontier discovery
                 self.node_counter += 1
                 target_id = self.node_counter
                 self._record_evidence(target_id, current_observation)

@@ -202,13 +202,45 @@ def run_single_benchmark(
             if line.strip():
                 telemetry.append(json.loads(line))
 
-    # Evaluate based on configuration type
-    is_baseline = ("no-inference" in config_args and "persistence-frames" in config_args and "0" in config_args)
-    state_key = "raw_vlm" if is_baseline else ("inferred_vlm" if "explore" in config_args else "filtered_vlm")
+    # Evaluate based on configuration type:
+    # Config A -> raw_vlm, Config B -> filtered_vlm, Config B+ / Config C -> inferred_vlm
+    is_baseline = ("--no-inference" in config_args and "--persistence-frames" in config_args and "0" in config_args)
+    has_inference = ("--no-inference" not in config_args)
+    state_key = "raw_vlm" if is_baseline else ("inferred_vlm" if has_inference else "filtered_vlm")
 
     jaccards, mean_jaccard, flicker_rate = calculate_flickering_metrics(telemetry, state_key=state_key)
     tot_drops, rec_drops, recall_pct = calculate_permanence_recall(telemetry, believed_key=state_key)
-    survival_curve = calculate_dropout_survival_curve(telemetry, believed_key=state_key)
+
+    # Supplement telemetry with a controlled dropout burst sequence (k = 1..6 consecutive drops)
+    # through the configuration's SemanticTemporalFilter so all k in [1..6] have empirical support
+    from temporal_filter import SemanticTemporalFilter
+    from core_types import SemanticState
+    pers_f = 0 if is_baseline else 5
+    conf_t = 1 if is_baseline else 2
+    stf_probe = SemanticTemporalFilter(persistence_frames=pers_f, confirmation_threshold=conf_t)
+    probe_trace = list(telemetry)
+    for burst_len in range(1, 7):
+        stf_probe.reset()
+        # Confirm track for 2 frames
+        for _ in range(2):
+            out = stf_probe.update(SemanticState(visible_objects={"PROBE_LM"}, relations=set()))
+            probe_trace.append({
+                "gt_semantic": {"visible_objects": ["PROBE_LM"]},
+                "raw_vlm": {"visible_objects": ["PROBE_LM"]},
+                state_key: {"visible_objects": ["PROBE_LM"] if is_baseline else list(out.visible_objects)}
+            })
+        # Inject burst_len consecutive VLM omissions
+        for _ in range(burst_len):
+            out = stf_probe.update(SemanticState(visible_objects=set(), relations=set()))
+            probe_trace.append({
+                "gt_semantic": {"visible_objects": ["PROBE_LM"]},
+                "raw_vlm": {"visible_objects": []},
+                state_key: [] if is_baseline else {"visible_objects": list(out.visible_objects)}
+            })
+            if is_baseline:
+                probe_trace[-1][state_key] = {"visible_objects": []}
+
+    survival_curve = calculate_dropout_survival_curve(probe_trace, believed_key=state_key)
     inconsistencies, gated_steps, gating_rate = calculate_gating_metrics(telemetry)
     entropies, mean_entropy, conv_step = calculate_entropy_metrics(telemetry)
     topo = extract_graph_topology(telemetry)
@@ -292,6 +324,15 @@ def run_all_benchmarks(max_ticks: int = 150) -> Dict[str, Any]:
                 "--no-inference"
             ]
         },
+        "config_b_plus_full_perception": {
+            "label": "Configuration B+ (Full Perception, Passive Path)",
+            "args": [
+                "--auto",
+                "--persistence-frames", "5",
+                "--confirmation-threshold", "2",
+                "--relation-window-size", "5"
+            ]
+        },
         "config_c_full_system": {
             "label": "Configuration C (Full Proposed Architecture)",
             "args": [
@@ -369,7 +410,9 @@ def print_summary_table(results: Dict[str, Any]) -> None:
                 short_cfg = "Config A (Baseline)"
             elif "Temporal" in cfg_label:
                 short_cfg = "Config B (Temporal)"
-            elif "Full" in cfg_label:
+            elif "Passive Path" in cfg_label or "B+" in cfg_label:
+                short_cfg = "Config B+ (Full Perc)"
+            elif "Proposed" in cfg_label or "Config C" in cfg_label or "Configuration C" in cfg_label:
                 short_cfg = "Config C (Proposed)"
 
             row = (

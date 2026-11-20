@@ -4,7 +4,7 @@ This project is a simulated system capable of converting an agent's dynamic visu
 
 ## 🧪 Local Unit & Integration Test Suite
 
-The project includes an exhaustive, fast, and 100% headless test suite executing via `pytest` without invoking any 3D graphics or Web Servers (121 tests total, completing in <0.5s).
+The project includes an exhaustive, fast, and 100% headless test suite executing via `pytest` without invoking any 3D graphics or Web Servers (126 tests total, completing in ~0.3s).
 
 **Test Coverage Areas:**
 
@@ -13,13 +13,14 @@ The project includes an exhaustive, fast, and 100% headless test suite executing
 3. **Ego-Centric Reasoning:** Negative coordinate boundaries, intersection limits, and perspective shifts (verifying that 180-degree Yaw inversions successfully alter horizontal relations).
 4. **Relational Inference Engine:** Symmetric inversion (RCC-8 / Freksa), directional transitive closures, idempotence, and out-of-sight node memory enrichment.
 5. **Information-Theoretic Active Exploration:** Shannon entropy computation, modal switching between active localization (scanning rotation) and active mapping (forward advance), and kinematic stall recovery.
-6. **Benchmark & Evaluation Metrics:** Semantic Jaccard similarity, flickering rate, object permanence dropout survival curves, inconsistency gating rate, and topological over-segmentation.
-7. **Edge Cases & Integration:** Headless pipeline integration, falsy inputs, empty map arrays, missing topics, WebSocket serialization.
+6. **Passive Deterministic Exploration & Room Coverage:** Dynamic multi-room graph traversal (Hamiltonian cycle & DFS tour), 360° scans at room centers, door alignment, clearance protection ($\ge 1.5\text{ m}$), and boundary clamping.
+7. **Benchmark & Evaluation Metrics:** Semantic Jaccard similarity, flickering rate, object permanence dropout survival curves, inconsistency gating rate, and topological over-segmentation.
+8. **Edge Cases & Integration:** Headless pipeline integration, falsy inputs, empty map arrays, missing topics, WebSocket serialization.
 
 To execute tests instantly:
 
 ```bash
-pytest tests/ -v
+.venv/bin/pytest tests/ -v
 ```
 
 ## 📁 Project Structure
@@ -98,24 +99,26 @@ python src/main.py
 ```
 
 **Simulation CLI Arguments**
-The script supports arguments to orchestrate map loading, active perception, and deterministic execution:
+The script supports arguments to orchestrate map loading, active perception, controllers, and deterministic execution:
 
 **Map Selection & Generation:**
 *   `--default`: Force loading of the base `config_map.yaml`.
-*   `--random`: Generate a new procedural map.
-    *   `--level <int>`: Set complexity level for procedural generation (default: 1).
-    *   `--rooms <int>`: Set the number of rooms to generate (default: 1).
-*   `--run <string>`: Load a specific historical run (e.g., `--run run_20260928_231215`).
+*   `--procedural` (or `--random`): Generate a new procedural multi-room map.
+    *   `--complexity <int>` (or `--level <int>`): Set complexity level for procedural generation (1 to 3, default: 1).
+    *   `--num-rooms <int>` (or `--rooms <int>`): Set the number of rooms to generate (default: 1).
+*   `--run <string>`: Load a specific historical run (e.g., `--run run_20261102_192121`).
 *   *Note: Running without any map arguments will automatically resume the most recently executed run.*
 
-**Trajectory & Execution Modes:**
-*   `--explore`: Engage the autonomous **ActiveExplorationController**, selecting qualitative actions driven by Shannon Entropy minimization (scanning rotations under high entropy, forward advancements under low entropy).
+**Movement Controllers & Execution Modes:**
+*   `--explore`: Engage the autonomous **ActiveExplorationController**, selecting qualitative actions driven by Shannon Entropy minimization ($H(\mathrm{Bel}_t)$): in-place scanning rotations for active disambiguation when $H > 1.2\ \mathrm{bit}$, and forward advancements for active frontier mapping when $H \le 1.2\ \mathrm{bit}$.
+*   `--auto`: Engage the **TrajectoryController** for **Passive Deterministic Exploration**. Navigates a strictly structured path through room centers via shared doors, performing 360° scans (`[0, 90, 180, 270]` degrees) at room centers with automatic kinematic stall recovery and map boundary clamping. Serves as an invariant baseline for mapping comparisons.
+*   `Manual WASD`: Default interactive keyboard/mouse mode for first-person 3D exploration.
 *   `--record`: Log manual keyboard/mouse inputs into a trajectory JSON file inside the active run's log directory.
 *   `--replay <path>`: Load a JSON trajectory file to drive the agent deterministically frame-by-frame for reproducible debugging.
-*   `--auto`: Engage the automated planner to explore the current map room-by-room using a rigid boustrophedon sweep.
-*   `--headless`: Run in headless mode without 3D screen rendering.
+*   `--headless`: Run in headless mode without 3D screen rendering (high performance for batch simulations and tests).
 *   `--serve`: Run the FastAPI Vis.js web visualizer server (automatically enabled when not in `--headless`).
 *   `--max-ticks <int>`: Terminate the simulation deterministically after a specified number of ticks.
+*   `--seed <int>`: Set a random seed for reproducible stochastic perception and procedural map generation.
 
 **Telemetry Pipeline:**
 During execution, the simulation automatically writes a decoupled data stream containing both the engine ground truth and the agent's internal noisy state. This data is exported at a fixed frequency to `telemetry.jsonl` in the active log directory, containing `belief_distribution`, `belief_entropy`, `action`, `gt_semantic`, `raw_vlm`, `filtered_vlm`, and `inferred_vlm`.
@@ -136,10 +139,10 @@ The repository includes an end-to-end benchmarking and plotting pipeline designe
 
 ```bash
 # 1. Execute the 3-way comparative benchmark suite across environments
-python scripts/run_benchmarks.py
+.venv/bin/python scripts/run_benchmarks.py
 
 # 2. Generate publication figures (300 DPI PNG & vector PDF)
-python scripts/generate_thesis_plots.py
+.venv/bin/python scripts/generate_thesis_plots.py
 ```
 
 Generated plots are placed in `docs/04_thesis_report/figures/`:
@@ -159,14 +162,12 @@ An interactive notebook is provided for fast exploration, metric extraction, and
    ```
 2. In the top configuration cell, select between two operational modes:
    *   **`RUN_MODE = "EXISTING"`**: Specify `TARGET_RUN_ID` (or leave `None` to automatically inspect the most recent run from `log/last_run.txt`).
-   *   **`RUN_MODE = "NEW"`**: Configure parameters (`MAP_TYPE = "procedural"`, `NUM_ROOMS = 3`, `COMPLEXITY_LEVEL = 2`, `CONTROLLER_TYPE = "explore"`, `MAX_TICKS = 150`, `HEADLESS = True`). Running the cell executes the headless simulation dynamically.
+   *   **`RUN_MODE = "NEW"`**: Configure parameters (`MAP_TYPE = "procedural"`, `NUM_ROOMS = 3`, `COMPLEXITY_LEVEL = 1`, `CONTROLLER_TYPE = "explore"` or `"auto"`, `MAX_TICKS = 150`, `HEADLESS = True`). Running the cell executes the headless simulation dynamically.
 3. **Dynamic Plotting & Persistence:**
-   The notebook calculates all metrics and dynamically outputs and saves all 5 academic figures directly into the specific run folder (`log/<RUN_ID>/`):
-   - `map_and_trajectory.png`: 2D environment floorplan with physical path overlay.
-   - `filter_confidence.png`: Belief evolution $\mathrm{Bel}_t(N_k)$ over time and loop closure verification.
-   - `phase3_quantitative_analysis.png`: 3-panel figure showing Jaccard stability, Shannon entropy, and qualitative actions.
-   - `cartesian_semantic_trajectory.png`: Ground-truth 2D path colored by Shannon entropy with node discovery stars and action timeline.
-   - `topological_graph.png`: Discovered topological scene graph with action-labeled directed edges.
+   The notebook calculates all metrics and dynamically outputs and saves all academic figures directly into the specific run folder (`log/<RUN_ID>/`) and `docs/04_thesis_report/figures/`:
+   - Single-Run Analysis: `map_and_trajectory.png`, `filter_confidence.png`, `phase3_quantitative_analysis.png`, `topological_graph.png`.
+   - Figure 5: `cartesian_semantic_trajectory.png` (Hybrid Cartesian-Semantic Trajectory colored by Shannon Entropy).
+   - Global Thesis Benchmarks (Section 7): Loads `log/benchmarks/benchmark_results.json` to render Figures 1, 2, 3, and 4 inline, saving them at 300 DPI.
 
 ## 📚 Academic Documentation & Research Foundations
 

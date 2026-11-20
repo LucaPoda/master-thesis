@@ -151,9 +151,9 @@ L'indice di Jaccard misura la sovrapposizione tra la vista corrente e la firma d
 $$\mathcal{L}_{\text{semantic}}(Z_t \mid N_k) = J(Z_t, S(N_k)) = \frac{|Z_t \cap S(N_k)|}{|Z_t \cup S(N_k)|}$$
 dove l'unione e l'intersezione operano sull'insieme unificato di identificatori di oggetti e triple relazionali orientate $(O_i, \text{rel}, O_j)$.
 
-#### Gating Esponenziale di Consistenza Fisica:
+#### Gating Lineare Troncato di Consistenza Fisica:
 Se il modulo di ragionamento spaziale rileva $\xi_t$ violazioni delle regole di consistenza concettuale di Freksa rispetto al frame precedente $Z_{t-1}$ dato il movimento $a_t$:
-$$\kappa(Z_t, Z_{t-1}, a_t) = \exp(-\lambda \cdot \xi_t), \quad \text{con } \lambda = 0.5$$
+$$\kappa(Z_t, Z_{t-1}, a_t) = \max(\kappa_{\min}, \; 1.0 - \lambda \cdot \xi_t), \quad \text{con } \lambda = 0.30, \; \kappa_{\min} = 0.10$$
 
 La verosimiglianza complessiva è data dal prodotto:
 $$P(Z_t \mid N_k) = \mathcal{L}_{\text{semantic}}(Z_t \mid N_k) \cdot \kappa(Z_t, Z_{t-1}, a_t)$$
@@ -179,18 +179,21 @@ $$\eta = \sum_{k=1}^K P(Z_t \mid N_k) \overline{\text{Bel}}_t(N_k) + P(Z_t \mid 
 
 | Metrica | Formula | Vantaggi | Svantaggi nel nostro SLAM Semantico |
 | :--- | :--- | :--- | :--- |
-| **Indice di Jaccard (Scelta)** | $\frac{\|A \cap B\|}{\|A \cup B\|}$ | **È una metrica formale:** $d(A, B) = 1 - J$ rispetta la disuguaglianza triangolare. Invariante alla cardinalità assoluta. Complessità $O(\|A\| + \|B\|)$. | Penalizza fortemente differenze anche lievi nella dimensione degli insiemi. |
-| **Similarità Coseno (One-hot)** | $\frac{\mathbf{u} \cdot \mathbf{v}}{\|\mathbf{u}\|_2 \|\mathbf{v}\|_2}$ | Standard nel retrieval testuale/embeddings. | Non è una distanza metrica rigorosa e sovrappesa i termini comuni su insiemi sparsi. |
+| **Indice di Jaccard (Scelta)** | $\frac{\|A \cap B\|}{\|A \cup B\|}$ | **È una metrica formale:** $d(A, B) = 1 - J$ rispetta la disuguaglianza triangolare (Levandowsky & Winter 1971). Invariante alla cardinalità assoluta. Complessità $O(\|A\| + \|B\|)$. | Penalizza fortemente differenze anche lievi nella dimensione degli insiemi. |
+| **Coefficiente di Dice / Sørensen** | $\frac{2\|A \cap B\|}{\|A\| + \|B\|}$ | Monotonicamente equivalente a Jaccard ($D = \frac{2J}{1+J}$), leggermente più generoso su match parziali. | **$1 - \text{Dice}$ non è una metrica:** viola la disuguaglianza triangolare, rendendo meno coerente l'interpretazione geometrica nello spazio dei luoghi. |
+| **Similarità Coseno (One-hot)** | $\frac{\mathbf{u} \cdot \mathbf{v}}{\|\mathbf{u}\|_2 \|\mathbf{v}\|_2}$ | Standard nel retrieval testuale/embeddings. | Non è una distanza metrica rigorosa; con norma $L_2$ ($\sqrt{\|A\|\|B\|}$) è troppo permissiva se un insieme cresce molto più dell'altro. |
 | **Coefficiente di Sovrapposizione (Simpson)** | $\frac{\|A \cap B\|}{\min(\|A\|, \|B\|)}$ | Eccellente se un insieme è sottoinsieme dell'altro. | **Pericoloso per la Loop Closure:** Se una stanza ha 20 oggetti e ne osserviamo 2, Simpson darebbe similarità $1.0$, provocando catastrofiche false chiusure di ciclo! |
-| **Graph Edit Distance (GED)** | $\min \sum c(e_i)$ | Confronta l'esatta topologia del grafo. | **NP-completo:** Computazionalmente proibitivo a 10 Hz per grafi con decine di relazioni. |
+| **Indice di Tversky** | $\frac{\|A \cap B\|}{\|A \cap B\| + \alpha\|A\setminus B\| + \beta\|B\setminus A\|}$ | Generalizza Jaccard ($\alpha=\beta=1$) e Dice ($\alpha=\beta=0.5$) pesando asimmetricamente omissioni ed eccessi. | Introduce due gradi di libertà empirici ($\alpha, \beta$) non calibrabili senza training set etichettato; Jaccard è l'unica istanza simmetrica e parametrica zero-shot. |
+| **Graph Edit Distance (GED) / GNN Embeddings** | $\min \sum c(e_i)$ | Confronta l'esatta topologia del grafo o apprende metriche latenti. | **GED è NP-completo** (proibitivo a 10 Hz su CPU); le GNN richiedono dataset offline e perdono la piena interpretabilità simbolica white-box. |
 
-**Conclusione:** Jaccard è l'unica misura che combina rigore matematico di distanza, normalizzazione simmetrica e calcolo ad alta efficienza in tempo reale.
+**Conclusione:** Jaccard è l'unica misura simmetrica a zero iperparametri che combina rigore matematico di distanza, stabilità sotto viste parziali e calcolo in tempo reale $O(|A| + |B|)$.
 
-### 6.2 Perché la Soglia di Background Likelihood $P(Z \mid N_{\text{new}}) = 0.30$?
+### 6.2 Giustificazione Completa delle Soglie del Filtro (`0.30`, `0.35`, `0.55`, `0.70`)
 Nei modelli di riconoscimento di luoghi a sacco di parole semantiche (come FAB-MAP), la probabilità di osservare un ambiente totalmente nuovo non può essere zero né troppo alta:
-* Se $P_{\text{new}} \ge 0.50$: Qualsiasi fluttuazione del VLM o rotazione parziale dell'agente porterebbe l'entropia a favorire immediatamente $N_{\text{new}}$, provocando **iper-frammentazione della mappa (over-segmentation)** con centinaia di nodi ridondanti.
-* Se $P_{\text{new}} \le 0.10$: L'agente non scoprirebbe mai nuove stanze, forzando le nuove osservazioni a collassare sui nodi vecchi già memorizzati.
-* Il valore **$0.30$** crea una barriera di potenziale probabilistica: una nuova stanza viene istanziata solo quando la somiglianza con tutti i luoghi noti scende stabilmente sotto il 30%.
+* **`P(Z | N_new) = 0.30` (Background Likelihood):** se fosse $\ge 0.50$ ogni fluttuazione del VLM provocherebbe *over-segmentation* continua; se fosse $\le 0.10$ forzerebbe nuove stanze a collassare sui nodi vecchi. Il valore $0.30$ fissa la soglia di scoperta al ~30% di compatibilità con tutti i luoghi noti.
+* **`highest_prob >= 0.35` (Creazione Nuovo Nodo in `AgentStateTracker`):** quando `NEW_NODE` è MAP e supera `0.35` (sopra l'equiprobabilità di 3 stati $1/3 \approx 0.33$), l'espansione di frontiera viene confermata.
+* **`raw_sim >= 0.55` e `shared_cnt >= 2` (Recovery del Prior di Rilocalizzazione in `TopologicalBayesFilter.update`):** su cicli lunghi la credenza locale dei vecchi nodi decade per le transizioni in altre stanze; quando la vista attuale torna ad avere $\ge 55\%$ di Jaccard e almeno 2 oggetti in comune con un nodo storico, il filtro rialza il prior a `0.15` consentendo al bayesiano di rivalutare la chiusura di ciclo.
+* **`lambda = 0.30`, `min_penalty = 0.10` (`SpatialConsistencyValidator`):** con 3 inconsistenze Freksa $\kappa$ scende fino al pavimento `0.10`, sopprimendo l'aggiornamento spurio senza annullare numericamente (`0/0`) la distribuzione.
 
 ### 6.3 Dimostrazione Matematica: Perché la Soglia di Loop Closure $0.70$ è Estremamente Rigida
 
@@ -230,12 +233,24 @@ Poiché il Belief integra ricorsivamente sia la predizione cinetica dell'azione 
 > **Domanda:** *Come si collega l'entropia di Shannon al comportamento del robot? Perché un'esplorazione basata sull'informazione è superiore all'esplorazione metrica basata su frontiere?*
 
 ### 7.1 Definizione Informatica dello Stato di Incertezza
-L'incertezza dello stato di localizzazione dell'agente è quantificata dall'Entropia di Shannon calcolata sulla distribuzione a posteriori:
+L'incertezza dello stato di localizzazione dell'agente è quantificata dall'Entropia di Shannon calcolata sulla distribuzione a posteriori (Thrun et al. 2005, Cap. 17; MacKay 1992):
 $$H(\text{Bel}_t) = - \sum_{k=1}^K \text{Bel}_t(N_k) \log_2 \text{Bel}_t(N_k) - \text{Bel}_t(N_{\text{new}}) \log_2 \text{Bel}_t(N_{\text{new}})$$
-* **Se $H \approx 0$ bit:** L'agente è massimamente certo del luogo in cui si trova (la probabilità è concentrata quasi interamente su un singolo nodo $N_k$).
-* **Se $H > 1.2$ bit:** L'agente è in uno stato di ambiguità topologica o si trova in una zona di transizione tra stanze.
+* **Se $H = 0$ bit:** certezza assoluta su un unico stato ($p_k = 1.0$).
+* **Regime normale unimodale ($H \approx 0.72 - 0.88$ bit):** la credenza è divisa solo tra due stati (il nodo corrente e la quota residua su $N_{\text{new}}$: ad es. $[0.80, 0.20] \Rightarrow 0.722\text{ bit}$, $[0.70, 0.30] \Rightarrow 0.881\text{ bit}$).
+* **Limite binario ($H = 1.0$ bit):** massimo matematico per 2 soli stati ($[0.50, 0.50] \Rightarrow \log_2 2 = 1.0\text{ bit}$).
+* **Perché proprio $H > 1.2$ bit?** Superare `1.0 bit` dimostra matematicamente che la massa di probabilità si è dispersa su **almeno $\ge 3$ ipotesi contemporanee**. Il margine `+0.2 bit` sopra la soglia binaria (taratura empirica compresa fra $\log_2 2 = 1.0$ e $\log_2 3 \approx 1.585\text{ bit}$) evita attivazioni premature per piccole code di rumore ($[0.68, 0.28, 0.04] \Rightarrow 1.07\text{ bit}$), facendo partire la scansione rotazionale solo quando la multi-modalità erode davvero l'ipotesi dominante ($[0.60, 0.30, 0.10] \Rightarrow 1.295\text{ bit}$).
 
-### 7.2 Politica di Controllo Duale (Exploitation vs Disambiguation)
+### 7.2 Alternative Valutate all'Entropia di Shannon (e Perché Scartate)
+
+| Metrica di Incertezza | Formula | Perché Valutata | Motivo dello Scarto rispetto a $H(\text{Bel}_t)$ |
+| :--- | :--- | :--- | :--- |
+| **Entropia di Shannon (Scelta)** | $-\sum_i p_i \log_2 p_i$ | Standard in *Active Localization* (Thrun et al. 2005). | Sensibile all'intera distribuzione (coda lunga su più stanze) e direttamente interpretabile in bit ($\log_2 M$). |
+| **Least Confidence ($1 - \max p_i$)** | $1 - p_{(1)}$ | Semplicissima da implementare. | **Cieca alla struttura residua:** $[0.55, 0.45, 0]$ (bivalente) e $[0.55, 0.15, 0.15, 0.15]$ (dispersa su 4 stanze) hanno lo stesso valore $0.45$. |
+| **Margin Sampling ($p_{(1)} - p_{(2)}$)** | $p_{(1)} - p_{(2)}$ | Cattura bene la competizione tra i primi due nodi. | **Ignora dal 3° nodo in poi:** $[0.50, 0.45, 0.05]$ e $[0.40, 0.35, 0.25]$ hanno identico margine `0.05` pur avendo ambiguità topologica diversa. |
+| **Impurità di Gini ($1 - \sum p_i^2$)** | $1 - \sum_i p_i^2$ | Computazionalmente leggera e liscia. | Meno reattiva sulle code piccole rispetto al termine $-p \log_2 p$ e priva del significato discreto in bit ($1.0\text{ bit} = 2\text{ stati}$). |
+| **Expected Information Gain (EIG)** | $H(\text{Bel}_t) - \mathbb{E}[H(\text{Bel}_{t+1} \mid a)]$ | Ottimo bayesiano teorico per la scelta dell'azione $a^*$. | Richiede un modello generativo metrico $P(Z_{t+1} \mid \mathbf{x}, a)$ per prevedere cosa apparirà ruotando di $\Delta\theta$; nel paradigma metric-free è surrogato efficientemente dal trigger su $H(\text{Bel}_t) > 1.2$ + rotazione fisica di acquisizione. |
+
+### 7.3 Politica di Controllo Duale (Exploitation vs Disambiguation)
 1. **Regime di Bassa Incertezza ($H < 1.2$ bit):**
    * L'agente persegue la missione di esplorazione territoriale e attraversamento spaziale.
    * L'azione selezionata è prioritariamente `FORWARD`.

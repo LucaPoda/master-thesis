@@ -31,9 +31,9 @@ from controllers import (
 
 def parse_arguments_and_setup(custom_args=None):
     parser = argparse.ArgumentParser(description="Pure Topological Semantic SLAM")
-    parser.add_argument("--random", action="store_true", help="Generate procedural map")
-    parser.add_argument("--level", type=int, default=1, help="Complexity level")
-    parser.add_argument("--rooms", type=int, default=1, help="Number of rooms")
+    parser.add_argument("--random", "--procedural", action="store_true", dest="random", help="Generate procedural map")
+    parser.add_argument("--level", "--complexity", type=int, default=1, dest="level", help="Complexity level (1 to 3)")
+    parser.add_argument("--rooms", "--num-rooms", type=int, default=1, dest="rooms", help="Number of rooms")
     parser.add_argument("--run", type=str, help="Load a specific run")
     parser.add_argument("--default", action="store_true", help="Force config_map.yaml")
     parser.add_argument("--record", action="store_true", help="Record trajectory")
@@ -44,6 +44,7 @@ def parse_arguments_and_setup(custom_args=None):
     parser.add_argument("--max-ticks", type=int, default=None, help="Maximum number of simulation ticks before auto-exit")
     parser.add_argument("--headless", action="store_true", help="Run without screen rendering")
     parser.add_argument("--seed", type=int, default=None, help="Random seed for repeatable experiments")
+    parser.add_argument("--map", type=str, default=None, help="Explicit path to an existing map.yaml file")
     parser.add_argument("--log-name", type=str, default=None, help="Explicit log directory name")
     parser.add_argument("--persistence-frames", type=int, default=None, help="Override persistence_frames")
     parser.add_argument("--confirmation-threshold", type=int, default=None, help="Override confirmation_threshold")
@@ -67,7 +68,16 @@ def parse_arguments_and_setup(custom_args=None):
     current_run = "default"
     map_file_path = config_path / "config_map.yaml"
 
-    if args.log_name:
+    if args.map:
+        import shutil
+        src_map = Path(args.map)
+        current_run = args.log_name if args.log_name else current_run
+        dst_dir = log_path / current_run
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        map_file_path = dst_dir / "map.yaml"
+        if src_map.resolve() != map_file_path.resolve():
+            shutil.copy(src_map, map_file_path)
+    elif args.log_name:
         current_run = args.log_name
         if args.random:
             gen_config = yaml.safe_load(open(config_path / "config_generator.yaml", "r")) if (config_path / "config_generator.yaml").exists() else {}
@@ -117,6 +127,7 @@ class TelemetryLogger:
 class SimulationCoordinator:
     def __init__(self, args, map_file, log_dir):
         self.args = args
+        self.log_dir = Path(log_dir)
         self.headless = args.headless
         self.simulation_done = False
         
@@ -125,6 +136,8 @@ class SimulationCoordinator:
         sensor_config = config_load("config_sensors.yaml")
 
         self.world = WorldState(map_config)
+        update_freq = float(sensor_config.get("update_frequency_hz", 10.0))
+        self.fixed_dt = 1.0 / update_freq if update_freq > 0 else 0.1
         log_rate = 0.0 if self.headless else sensor_config.get('telemetry', {}).get('logging_rate_hz', 10.0)
         self.logger = TelemetryLogger(log_dir, rate_hz=log_rate)
         
@@ -151,13 +164,17 @@ class SimulationCoordinator:
         self.prev_filtered_vlm = None
 
         enable_gating = not getattr(args, 'no_gating', False)
+        is_raw_baseline = (pers_frames == 0 and not enable_gating and not self.enable_inference)
         self.bayes_filter = TopologicalBayesFilter(
             new_node_prior=tbf_config.get("new_node_prior", 0.1),
             stay_prob=tbf_config.get("stay_prob", 0.6),
             move_prob=tbf_config.get("move_prob", 0.4),
             enable_gating=enable_gating
         )
-        self.tracker = GraphTracker()
+        self.tracker = GraphTracker(
+            consensus_threshold=0.0 if is_raw_baseline else 0.30,
+            consolidate_turns=False
+        )
         if "loop_closure_threshold" in tbf_config:
             self.tracker.loop_closure_threshold = tbf_config["loop_closure_threshold"]
         
@@ -167,12 +184,13 @@ class SimulationCoordinator:
         if args.replay:
             self.controller = ReplayController(args.replay)
         elif args.auto:
-            self.controller = TrajectoryController(generate_room_coverage(map_config))
+            self.controller = TrajectoryController(generate_room_coverage(map_config), map_config=map_config)
         elif getattr(args, 'explore', False):
             self.controller = ActiveExplorationController(
                 bayes_filter=self.bayes_filter,
                 entropy_threshold=1.2,
-                max_steps=args.max_ticks
+                max_steps=args.max_ticks,
+                map_config=map_config
             )
         else:
             base_ctrl = KeyboardController(config_load("config_controllers.yaml"))
@@ -199,7 +217,7 @@ class SimulationCoordinator:
         self.graphics.taskMgr.add(self.tick, "main_simulation_loop")
 
     def tick(self, task):
-        dt = self.graphics.taskMgr.globalClock.getDt()
+        dt = self.fixed_dt if self.headless else min(self.graphics.taskMgr.globalClock.getDt(), 0.1)
         inputs = PerceptionInput(
             raw_inputs=self.graphics.poll_inputs(), 
             agent_state=self.world.get_agent_state(),
@@ -225,36 +243,50 @@ class SimulationCoordinator:
         raw_vlm = self.perception.scan_environment(inputs)
         filtered_vlm = self.semantic_filter.update(raw_vlm)
         
-        # 3.1 Relational Deductive Inference & Out-of-Sight Node Memory Composition
+        # 3.1 Relational Deductive Inference (pure frame deduction prior to Bayesian localization)
         if self.enable_inference:
-            inferred_vlm = self.inference_engine.infer_relations(filtered_vlm)
-            if self.tracker.current_node_id is not None and self.tracker.current_node_id in self.tracker.node_states:
-                inferred_vlm = self.inference_engine.enrich_with_node_memory(
-                    inferred_vlm,
-                    self.tracker.get_consensus_state(self.tracker.current_node_id)
-                )
+            deduced_vlm = self.inference_engine.infer_relations(filtered_vlm)
         else:
-            inferred_vlm = filtered_vlm
+            deduced_vlm = filtered_vlm
         
-        # 4. Discrete Bayesian Filter (Action-Conditioned Prediction & Gated Emission Update)
-        self.bayes_filter.predict(list(self.tracker.edges), executed_action=executed_action)
-            
-        prob_distribution = self.bayes_filter.update(
-            inferred_vlm,
-            self.tracker.node_states,
-            previous_observation=self.prev_filtered_vlm,
-            executed_action=executed_action
-        )
-        self.prev_filtered_vlm = inferred_vlm
-        
-        # 5. Update the Graph and trigger Loop Closures if confident
-        self.tracker.update_state(prob_distribution, inferred_vlm, action=executed_action)
+        # 4. Discrete Bayesian Filter & Topological Graph Tracking
+        # Wait until at least one landmark is confirmed in working memory to prevent empty phantom nodes
+        if deduced_vlm.visible_objects:
+            self.bayes_filter.predict(list(self.tracker.edges), executed_action=executed_action)
+            prob_distribution = self.bayes_filter.update(
+                deduced_vlm,
+                self.tracker.node_states,
+                previous_observation=self.prev_filtered_vlm,
+                executed_action=executed_action
+            )
+            self.prev_filtered_vlm = deduced_vlm
+
+            # 5. Update the Graph and trigger Loop Closures if confident
+            self.tracker.update_state(prob_distribution, deduced_vlm, action=executed_action)
+            self.bayes_filter.sync_nodes(self.tracker.node_states)
+            prob_distribution = dict(self.bayes_filter.belief)
+        else:
+            prob_distribution = dict(self.bayes_filter.belief)
+
+        # 5.1 Out-of-Sight Node Memory Composition (post-localization enrichment)
+        if (
+            self.enable_inference
+            and self.tracker.current_node_id is not None
+            and self.tracker.current_node_id in self.tracker.node_states
+        ):
+            inferred_vlm = self.inference_engine.enrich_with_node_memory(
+                deduced_vlm,
+                self.tracker.get_consensus_state(self.tracker.current_node_id)
+            )
+        else:
+            inferred_vlm = deduced_vlm
         
         current_entropy = ActiveExplorationController.compute_shannon_entropy(prob_distribution)
 
         self.logger.tick({
             "ground_truth": gt_state.to_dict() if hasattr(gt_state, 'to_dict') else gt_state.__dict__,
             "action": executed_action,
+            "current_node_id": self.tracker.current_node_id,
             "belief_distribution": prob_distribution,
             "belief_entropy": current_entropy,
             "inconsistencies_detected": getattr(self.bayes_filter, 'last_inconsistencies', 0),
@@ -351,13 +383,13 @@ class SimulationCoordinator:
             self.graphics.run()
         finally:
             if hasattr(self.controller, 'save'): self.controller.save()
+            try:
+                graph_path = self.log_dir / "final_graph.json"
+                with open(graph_path, "w") as gf:
+                    json.dump(self.tracker.get_graph_data(), gf, indent=2)
+            except Exception:
+                pass
             if hasattr(self.logger, 'file'):
-                try:
-                    graph_path = Path(self.logger.file.name).parent / "final_graph.json"
-                    with open(graph_path, "w") as gf:
-                        json.dump(self.tracker.get_graph_data(), gf, indent=2)
-                except Exception:
-                    pass
                 self.logger.file.close()
 
 def run_simulation(custom_args=None):
