@@ -55,3 +55,36 @@
   - Fig 4: Confronto topologico side-by-side tra baseline frammentata e architettura consolidata.
   - Fig 5: Traiettoria cartesiana continua colorata per Entropia di Shannon con indicatori di spawn nodi topologici.
 - [x] **Nuova Suite di Test (`tests/test_room_coverage.py`):** 5 nuovi test dedicati per validare room coverage su mappe singole e procedurali $N \in [2, 3, 4, 6]$, stuck recovery e boundary clamping (126/126 test passanti al 100%).
+
+---
+
+## 7. Phase 7: Validazione Scientifica Multi-Livello, Specifiche NFR, Nuova Matrice di Ablation e Notebook Narrativo con Tabelle SOTA (Completed — Quick Validation; Ready for 30-Seed `--full`)
+
+### 7.1 Specifiche NFR & Piramide della Test Suite a 4 Livelli (Verification & Validation)
+- [x] **Definizione Specifiche Non Funzionali (NFR):** Creato registro centralizzato (`docs/nfr_specs.md` + `src/nfr_registry.py`) con soglie minime per ogni singolo layer e per ogni configurazione di pipeline + riferimenti SOTA verificati dalla letteratura.
+- [x] **Livello 1 — Unit & Mathematical Verification (Dati Sintetici Analitici):**
+  - Verificati tutti i layer con oracoli analitici e `hypothesis` (`test_qsr_sanitizer.py`, `test_metric_free_isolation.py`, `test_vlm_hallucinations_stress.py`): *Tempered Likelihood* ($D_{\text{KL}}$ attenuation), conservazione massa `NEW_NODE`, chiusura cinematica 6-DOF a **0.0 violazioni** su $360^\circ$, DAG/ontologia `IntraFrameQSRSanitizer`, invarianza $\tau_p = 0.5\text{ s}$ a $2, 5, 10\text{ Hz}$, *Weighted IDF-Jaccard* e `Zero Metric Leakage`.
+- [x] **Livello 2 — Pipeline Integration & Dominance Tests (`A -> B1 -> B2 -> B3 -> C`):** Implementato `tests/test_pipeline_dominance.py` con verifiche esplicite di dominanza empirica e NFR.
+- [x] **Livello 3 — Adversarial & Stress VLM Tests:** Implementato `tests/test_vlm_hallucinations_stress.py` (*Co-Occurrence FP Bursts*, *Twin Rooms*, *Variable VLM Rate 2–10 Hz & Latency*, *Dynamic Objects*, *Kidnapped Robot*).
+- [x] **Livello 4 — Full-Infrastructure End-to-End Headless Tests:** Implementato `tests/test_e2e_infrastructure.py` (Panda3D headless, 0 compenetrazioni, visibilità al Tick 1 senza lag, vista attraverso porte aperte, parsing underscore e archi paralleli Vis.js — **177/177 test passanti** sull'intera suite).
+
+### 7.2 Revisione della Matrice di Ablation (`A`, `B1`, `B2`, `B3`, `C`) & Benchmark Statistici
+- [x] **Ablation Incrementale a Singola Variabile (*Ceteris Paribus*, velocità uniforme `3.0 m/s`):** Esposti flag CLI indipendenti (`--no-sanitizer`, `--no-temporal`, `--no-inference`, `--no-gating`, `--no-idf`, `--vlm-preset`, `--vlm-rate-hz`, `--vlm-latency-ms`) e implementata la matrice a 5 configurazioni (`A`, `B1`, `B2`, `B3`, `C`) con `ActiveExplorationController` 100% metric-free ed environment-agnostic (ADR 010).
+- [x] **Benchmark CLI a Due Modalità & Esportazione JSON Strutturata:** Implementati `--quick` (3 seed) e `--full` (30 seed + Wilcoxon signed-rank), rimossa `PROBE_LM` dalle curve empiriche e i path storici hardcodati, esportati `log/benchmarks/unit_isolation_results.json` e `log/benchmarks/pipeline_benchmark_results.json`, rigenerate le 8 figure in `docs/04_thesis_report/figures/`.
+
+### 7.3 Ristrutturazione Narrativa del Notebook (`notebooks/evaluation.ipynb`) & Tabelle Comparative NFR/SOTA
+- [x] **Notebook come Presentazione/Dimostrazione Cronologica (separato dai test):** Riorganizzato `notebooks/evaluation.ipynb` nei 6 capitoli narrativi con caricamento automatico dai JSON (zero numeri hardcodati).
+- [x] **Due Tabelle Comparative Auto-Generate (Nostri Risultati $\leftrightarrow$ NFR $\leftrightarrow$ Letteratura SOTA):** Implementate Tabella 1 (Singoli Layer) e Tabella 2 (Pipeline Complete `A`, `B1`, `B2`, `B3`, `C` con medie $\pm$ std, Wilcoxon p-value, esito NFR e posizionamento SOTA).
+
+
+## TODO modifiche da applicare a codice, demo e `notebooks/presentation_demo.ipynb` (Tappe 1–5)
+
+### Notebook & Spiegazioni
+1. **[Step 2 / Figure 2.1A]** Scrivere i valori numerici (`Ghost FP` vs `Exit-Latency`) direttamente sulle barre del grafico e spiegare esplicitamente come calcoliamo il *True Ghost Hallucination Rate* (oggi via tag `GHOST_*` con `0%` altri FP, domani con VLM reale via finestra causale GT `[t - tau_p, t]`).
+2. **[Step 3 / Figure 5.3]** Esplicitare il set delle relazioni spaziali canoniche (distinguendo `on-top`/`on-bottom` per contatto vs `over`/`under` per sospensione, senza gerarchie hardcoded di classi) e aggiungere sotto `Figure 5.3` la nota breve sulle cause delle `15.7` relazioni/frame perse (effetto quadratico $O(N^2)$ del dropout di oggetti nel Raw VLM + scelta conservativa Precision > Recall a `3 m/s`).
+3. **[Step 4 — Weighted IDF-Jaccard]** Dichiarare apertamente che nel simulatore attuale (pochi oggetti/categorie ripetitive) il guadagno di IDF è limitato e si vedrà appieno in ambienti 3D complessi / con VLM reale; specificare che anche con ID istanza unici l'IDF resta comunque utile come peso di specificità del punto di vista (oggetti grandi visti da molti nodi pesano meno di landmark locali).
+4. **[Step 4 — EMA adattivo]** Aggiungere esplicitamente tra le *Rejected Alternatives* il confronto con il contatore cumulativo (memoria infinita, `>117` rivisite per dimenticare) e con la finestra mobile fissa (memoria $O(K \cdot W)$ e decadimento brusco a gradino), motivando la scelta dell'EMA adattivo ($O(1)$ memoria, media esatta all'inizio, `6` rivisite costanti a regime).
+
+### Codice, Demo & Benchmark (Tappa 5)
+5. **[Step 4 — Loop Closure Recall in `src/topological_filter.py` & `Table 5.3`]** *(Implementato in codice)* In `TopologicalBayesFilter.predict()`, la massa delle transizioni inesplorate è ora ripartita tramite `unexplored_lc_share: 0.40` in `config/config_filters.yaml` tra `NEW_NODE` e i nodi esistenti; completare l'audit a `600` tick e integrare in **Part 2 / v3** il modulo dedicato che combina l'output simbolico con feature visive dirette della camera.
+6. **[Step 4 — Confronto 1 vs 2 vs 4 stanze in `Figure 5.4` & `Table 5.2`]** *(Config `config/demo_rich_1room.yaml` e `config/demo_rich_2rooms.yaml` aggiunte)* Rigenerare `log/demo_env_1room` con una **stanza singola realmente arredata e complessa** (tavoli, oggetti sopra e ostacoli, stessa densità di 2 e 4 stanze) per eliminare l'artefatto dei frame vuoti (`0/0 -> 1.0`) e mantenere un confronto pulito e onesto tra tutte e 3 le topologie (`1 vs 2 vs 4 stanze`).

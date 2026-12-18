@@ -204,7 +204,8 @@ class TestOutOfSightNodeMemory:
         enriched = self.engine.enrich_with_node_memory(curr, consensus)
 
         assert "B" in enriched.visible_objects
-        assert "A" in enriched.visible_objects
+        assert "A" not in enriched.visible_objects
+        assert "A" in enriched.recalled_objects
         assert SpatialRelation("A", "left", "B") in enriched.relations
         assert SpatialRelation("B", "right", "A") in enriched.relations
 
@@ -221,8 +222,9 @@ class TestOutOfSightNodeMemory:
         )
         enriched = self.engine.enrich_with_node_memory(curr, consensus)
 
-        # A should be brought into memory, and A left C deduced by transitivity!
-        assert "A" in enriched.visible_objects
+        # A should be brought into recalled_objects (not polluting visible_objects), and A left C deduced!
+        assert "A" in enriched.recalled_objects
+        assert "A" not in enriched.visible_objects
         assert SpatialRelation("A", "left", "B") in enriched.relations
         assert SpatialRelation("B", "left", "C") in enriched.relations
         assert SpatialRelation("A", "left", "C") in enriched.relations

@@ -1,3 +1,22 @@
-.DS_store
-__pycache__
-log
+# macOS
+.DS_Store
+
+# Python & virtualenvs
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Test & coverage caches
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Runtime logs & IDE telemetry artifacts
+log/
+.github/modernize/

@@ -76,10 +76,10 @@ def test_trajectory_controller_stuck_recovery():
     for _ in range(12):
         cmd = ctrl.get_command(inp, dt=0.1)
         
-    # Recovery should trigger: backward motion + micro-rotation
+    # Recovery should trigger: backward motion + CW right turn (-yaw in Panda3D Z-up)
     cmd_rec = ctrl.get_command(inp, dt=0.1)
     assert ctrl.recovery_timer > 0.0
-    assert cmd_rec.yaw_delta > 0.0
+    assert cmd_rec.yaw_delta < 0.0
 
 def test_trajectory_controller_boundary_clamping():
     map_cfg = {"world_size": [10.0, 10.0, 1.0]}

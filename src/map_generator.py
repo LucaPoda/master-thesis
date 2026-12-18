@@ -43,7 +43,7 @@ class MapGenerator:
         alle sue porte (o il perimetro interno) con un raggio di tolleranza calcolato sugli ingombri.
         Garantisce una clearance di sicurezza >= 1.5m da qualsiasi ostacolo.
         """
-        clearance = max(extents[0], extents[1]) + 1.5 # Ingombro oggetto + >= 1.5m di passaggio sicuro
+        clearance = max(extents[0], extents[1]) + (1.05 if self.num_rooms == 1 else 1.5) # Ingombro oggetto + passaggio sicuro
         for seg in self.path_segments:
             if self._dist_to_segment(center, seg[0], seg[1]) < clearance:
                 return True
@@ -94,10 +94,10 @@ class MapGenerator:
             self._generate_level_0()
         else:
             self._generate_rooms()
-            if self.level >= 1:
-                self._generate_level_1()
             if self.level >= 2:
                 self._generate_level_2()
+            if self.level >= 1:
+                self._generate_level_1()
             if self.level >= 3:
                 self._generate_level_3()
 
@@ -132,7 +132,6 @@ class MapGenerator:
 
     def _create_wall_with_door(self, prefix, center, extents, is_horizontal, color, wall_id):
         door_width = 3.0
-        door_height = 2.0
         
         axis_idx = 0 if is_horizontal else 1
         wall_length = extents[axis_idx] * 2
@@ -155,21 +154,19 @@ class MapGenerator:
         door_key = f"{wall_id[0]}_{wall_id[1]}_{wall_id[2]}"
         self.doors[door_key] = {'x': door_x, 'y': door_y}
         
-        # Definisci i segmenti di linea chiari per il passaggio dalla porta ai centri delle stanze adiacenti
+        # Definisci i segmenti di linea chiari per il passaggio SOLO su porte interne condivise tra 2 stanze
         grid_cols = int(np.ceil(np.sqrt(self.num_rooms)))
         c, r = wall_id[1], wall_id[2]
-        
-        # Segmento verso Stanza 1 (sempre c, r se valida)
-        if 0 <= c < grid_cols and 0 <= r < grid_cols and (c + r * grid_cols) < self.num_rooms:
+        r2 = r - 1 if is_horizontal else r
+        c2 = c if is_horizontal else c - 1
+
+        room1_valid = 0 <= c < grid_cols and 0 <= r < grid_cols and (c + r * grid_cols) < self.num_rooms
+        room2_valid = 0 <= c2 < grid_cols and 0 <= r2 < grid_cols and (c2 + r2 * grid_cols) < self.num_rooms
+
+        if self.num_rooms > 1 and room1_valid and room2_valid:
             cx1 = c * self.room_size + self.room_size / 2.0
             cy1 = r * self.room_size + self.room_size / 2.0
             self.path_segments.append(((cx1, cy1), (door_x, door_y)))
-            
-        # Segmento verso Stanza 2 (se c'è una stanza adiacente valida)
-        r2 = r - 1 if is_horizontal else r
-        c2 = c if is_horizontal else c - 1
-            
-        if 0 <= c2 < grid_cols and 0 <= r2 < grid_cols and (c2 + r2 * grid_cols) < self.num_rooms:
             cx2 = c2 * self.room_size + self.room_size / 2.0
             cy2 = r2 * self.room_size + self.room_size / 2.0
             self.path_segments.append(((cx2, cy2), (door_x, door_y)))
@@ -228,7 +225,7 @@ class MapGenerator:
 
         # Se c'è una sola stanza, proteggi il percorso perimetrale interno e il centro da ostacoli
         if self.num_rooms == 1:
-            margin = 3.0
+            margin = 4.0
             cx = self.room_size / 2.0
             cy = self.room_size / 2.0
             min_x, max_x = margin, self.room_size - margin
@@ -253,7 +250,7 @@ class MapGenerator:
             
             for _ in range(num_items):
                 ext = [random.uniform(0.5, 1.5), random.uniform(0.5, 1.5), random.uniform(0.5, 1.5)]
-                for _ in range(20):
+                for _ in range(80):
                     center = [
                         offset_x + random.uniform(-inner_size/2, inner_size/2),
                         offset_y + random.uniform(-inner_size/2, inner_size/2),
@@ -279,7 +276,7 @@ class MapGenerator:
                 t_center = [0, 0, 0]
                 placed = False
                 
-                for _ in range(20):
+                for _ in range(100):
                     t_center = [
                         offset_x + random.uniform(-inner_size/2, inner_size/2),
                         offset_y + random.uniform(-inner_size/2, inner_size/2),
@@ -301,7 +298,7 @@ class MapGenerator:
                         self._add_object("ONTOP", o_center, o_ext, [0.9, 0.1, 0.1, 1.0])
 
     def _generate_level_3(self):
-        wall_pieces = [(k, v) for k, v in self.objects.items() if "WALL_" in k and not k.endswith("_TOP")]
+        wall_pieces = [(k, v) for k, v in self.objects.items() if "WALL_" in k]
         num_wall_objs = int(len(wall_pieces) * 0.4 * self.density)
         
         for _ in range(num_wall_objs):
@@ -455,7 +452,7 @@ def generate_room_coverage(map_config):
         if "room_size" in map_config:
             cx = room_size / 2.0
             cy = room_size / 2.0
-            margin = max(2.5, min(room_size * 0.15, 3.5))  # >= 2.0m clearance
+            margin = max(2.5, min(room_size * 0.20, 4.0))  # leaves wall-side furniture strips + safe clearance
             half_w = cx - margin
             half_h = cy - margin
         else:

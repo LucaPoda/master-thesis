@@ -7,17 +7,40 @@ The centralized root composer. It handles dependency injection, loads YAML confi
 
 ## Core Pipeline Modules
 1. **`MapGenerator` (`src/map_generator.py`)**: Procedurally generates multi-room indoor environments (Levels 0–3) with shared doorways, obstacle-free doorway routing (`_plan_collision_free_segment`), and closed-loop room coverage tours (`generate_room_coverage`).
-2. **`WorldState` (`src/world_state.py`)**: Ground-truth 3D physical simulator enforcing 2D solid AABB collision detection against walls and furniture (`collides_2d`) and boundary clamping.
+2. **`WorldState` (`src/world_state.py`)**: Ground-truth 3D physical simulator enforcing 2D solid AABB collision detection against walls and furniture (`collides_2d`), boundary clamping, realistic 6-DOF actuator slip/bias + proprioceptive odometry/IMU sensor noise (`step_motion`), body-frame command support (`body_frame=True`), and purely local ego-proximity/bumper sensing (`get_local_proximity_signal`).
 3. **`Controllers` (`src/controllers.py`)**:
-   * `ActiveExplorationController` (`--explore`): Information-theoretic controller minimizing Shannon Entropy $H(\text{Bel}_t)$ via dual-mode switching (`ACTIVE_LOCALIZATION` turn scans when $H > 1.2\text{ bit}$, `ACTIVE_MAPPING` doorway frontier advances when $H \le 1.2\text{ bit}$).
-   * `TrajectoryController` (`--auto`): Deterministic passive exploration baseline with kinematic stall recovery.
+   * `ActiveExplorationController` (`--explore`, ADR 010): 100% metric-free, environment-agnostic controller (zero `map_config` or Cartesian coordinate access, speed parity `3.0 m/s`) driven by **Schmitt-trigger Shannon Entropy hysteresis** ($H_{\text{high}} = 1.35\text{ bit}$, $H_{\text{low}} = 1.00\text{ bit}$, $3.0\text{ s}$ cooldown for *Active Localization*) and **Visit-Count Penalized Topological Action-Frontier Expansion** with terminal `BLOCKED` slots + *Local Bouncer* reflex to prevent corridor oscillations.
+   * `TrajectoryController` (`--auto`): Deterministic passive exploration benchmark rail (`3.0 m/s`) for *ceteris paribus* ablations.
    * `KeyboardController`, `RecordingKeyboardController`, `ReplayController`: Interactive and deterministic replay controllers.
 4. **`VLMPerceptionSystem` (`src/perception_system.py`)**:
-   * *Optical Frustum & Wall Occlusion*: 6-plane frustum culling coupled with 2D Liang-Barsky line-of-sight wall occlusion (`_is_occluded_by_walls`).
-   * *Stochastic VLM Perturbation*: Emits purely symbolic `SemanticState` observations corrupted by discrete object dropouts ($10\%$), relation dropouts ($15\%$), and antipodal relation swaps ($5\%$).
-5. **`SemanticTemporalFilter` (`src/temporal_filter.py`)**: Short-term working memory with 4-state track hysteresis (*Tentative, Confirmed, Coasting, Deleted*, $N_p = 5$, $N_c = 2$) and domain-partitioned relational majority voting ($W = 5$).
-6. **`RelationalInferenceEngine` (`src/relational_inference.py`)**: Computes the RCC-8 / Freksa deductive closure (symmetric inversions and directional transitivity) and enriches localized states with out-of-sight node consensus memory.
-7. **`QualitativeActionModel` (`src/action_model.py`) & `SpatialConsistencyValidator` (`src/spatial_consistency.py`)**: Discretizes motor commands into qualitative symbolic actions (`STAY`, `FORWARD`, `BACKWARD`, `TURN_LEFT`, `TURN_RIGHT`) and validates frame-to-frame relational transitions against Freksa's conceptual neighborhood rules, computing the likelihood gating factor $\kappa \in [0.1, 1.0]$.
-8. **`TopologicalBayesFilter` (`src/topological_filter.py`)**: Action-conditioned discrete Hidden Markov Model maintaining $\text{Bel}_t$ over $\{N_1, \dots, N_K, N_{\text{new}}\}$ via action-congruent probability flow ($80\%/20\%$) and gated Jaccard / frustum sub-graph emission likelihoods.
-9. **`GraphTracker` (`src/agent_state.py`)**: Manages topological node expansion, action-typed directed edges $(u, v, a_t)$, dynamic co-visibility consensus signatures, in-place turn consolidation, and posterior Loop Closure detection ($\text{Bel}_t(N_k) \ge 0.70$).
-10. **`GraphVisualizerBridge` (`src/visualizer_server.py`, `src/index.html`)**: Real-time FastAPI / WebSocket / Vis.js dashboard streaming live topological graph growth, MAP node highlight, directed action edges, and Shannon entropy telemetry.
+   * *Optical Frustum & 3D Occlusion*: 6-plane frustum culling coupled with 3D ray-AABB occlusion against walls and solid furniture (no hardcoded 20m room-grid cut: open doorways permit cross-room visibility) and QSR directional cones with $2.5^\circ$ angular deadzone.
+   * *Complete Symbolic-Spatial VLM Error Suite (`ideal` / `nominal` / `harsh`)*: Heteroscedastic geometric dropout (area/distance/edge/blur), Gaussian collinearity swaps, i.i.d. + Markovian co-occurrence object FPs (POPE/LURE), spurious 2D projection edges, ARO/Winoground role-binding swaps, 2D/3D perspective & contact/suspension confusions, intra-frame conflicts, post-occlusion ID switches, overconfident confidences, and configurable rate ($1-10\text{ Hz}$) + async latency queue.
+5. **`IntraFrameQSRSanitizer` (`src/qsr_sanitizer.py`)**: Enforces irreflexivity, intra-domain/reversed-pair conflict resolution, and strict-order DAG cycle elimination via Weighted Minimum Feedback Arc Set prior to memory and deduction (with `enforce_ontology: false` as the domain-agnostic default, and opt-in physical support-rank priors).
+6. **`SemanticTemporalFilter` (`src/temporal_filter.py`)**: Time-based working memory with **asymmetric hysteresis** (strict calibrated admission `min_confirm_confidence = 0.56` + $N_c = 2$ consecutive hits on objects and new relations; patient retention $\tau_p = 0.65\text{ s}$, rate-invariant across $1-10\text{ Hz}$, accelerated by `egomotion_decay_factor = 2.8` on fast turns $>5^\circ/\text{tick}$) and Temperature-Scaled ($T = 1.8$) confidence-weighted relational voting ($W = 5$).
+7. **`RelationalInferenceEngine` (`src/relational_inference.py`)**: Computes sound RCC-8/Freksa deductive closure over sanitized DAGs (with `require_near_for_directional: true` proximity gating for directional transitivity) and stores out-of-sight recalled objects strictly in `recalled_objects` without polluting `visible_objects`.
+8. **`QualitativeActionModel` (`src/action_model.py`) & `SpatialConsistencyValidator` (`src/spatial_consistency.py`)**: Aligned with Panda3D right-handed Z-up kinematics (`+yaw = CCW = TURN_LEFT`), supporting 6-DOF discrete multi-axis and continuous body-frame optical flows evaluated independently per orthogonal domain.
+9. **`TopologicalBayesFilter` (`src/topological_filter.py`)**: Flat View-Graph HMM (ADR 009) using **Tempered / Power Likelihood** $\mathcal{L}(Z_t \mid x)^\kappa$, decoupled uniform global relocalization prior (`relocalization_mix = 0.03`, Kidnapped Robot), `unexplored_lc_share = 0.40` (routing a share of unexplored transition mass to existing nodes for loop closure), active-scan `NEW_NODE` suppression (`active_scanning=True`, `NEW_NODE` likelihood `0.105` vs `0.30`), and FAB-MAP-inspired **Weighted IDF-Jaccard**.
+10. **`GraphTracker` (`src/agent_state.py`)**: Flat Action-Typed View-Graph maintaining adaptive EMA viewpoint consensus signatures (`consensus_ema_alpha = 0.20`, `consensus_threshold = 0.30`), strictly directed action edges `(u, v, action)` with visit counts (`edge_visit_counts`) and unique parallel IDs, terminal `BLOCKED` action slots, `active_scanning` spawn suppression (`0.60` vs `0.35`), and posterior Loop Closure detection ($\text{Bel}_t(N_k) \ge 0.70$).
+11. **`GraphVisualizerBridge` (`src/visualizer_server.py`, `src/index.html`)**: Real-time FastAPI / WebSocket / Vis.js dashboard with robust underscore relation parsing, parallel curved action edges, MAP highlight, tempered $\kappa$, and blocked frontier telemetry.
+
+## Coordinate Convention (Panda3D Z-Up Right-Handed)
+Across `core_types.py`, `world_state.py`, `action_model.py`, and `spatial_consistency.py`:
+* $+Y$: **forward** (*surge*, $\Delta x$ in `ContinuousMotion` body frame)
+* $+X$: **right** (*sway*, $\Delta y$ in `ContinuousMotion` body frame)
+* $+Z$: **up** (*heave*, $\Delta z$ in `ContinuousMotion` body frame)
+* $+\Delta\psi$ (`yaw_delta > 0`): **counter-clockwise (CCW)** rotation about $+Z$ $\implies$ `TURN_LEFT` (stationary objects drift rightward in FOV, $+\Phi_{\text{horiz}}$)
+* $+\Delta\theta$ (`pitch_delta > 0`): camera pitched upward $\implies$ `TILT_UP` (stationary objects drift downward in FOV, $-\Phi_{\text{vert}}$)
+
+## Final Tuned Parameters (Phase 7 Reference Table)
+Consolidated from `config/config_filters.yaml`, `config/config_sensors.yaml`, and `src/controllers.py`:
+
+| Component | Parameter | Value |
+| :--- | :--- | :---: |
+| `ActiveExplorationController` | `entropy_high_threshold` / `entropy_low_threshold` | `1.35` / `1.00` bit |
+| `ActiveExplorationController` | `rotation_duration` / `min_scan_cooldown` / `obstacle_recovery_timer` | `0.80 s` / `3.0 s` / `1.15 s` |
+| `ActiveExplorationController` | `frontier_turn_duration` / `frontier_forward_duration` | `0.65 s` / `1.40 s` |
+| `SemanticTemporalFilter` | `persistence_seconds` / `egomotion_decay_factor` | `0.65 s` / `2.8` |
+| `SemanticTemporalFilter` | `confirmation_threshold` / `relation_confirmation_threshold` / `relation_window_size` | `2` / `2` / `5` |
+| `SemanticTemporalFilter` | `confidence_temperature` / `min_confirm_confidence` | `1.8` / `0.56` |
+| `TopologicalBayesFilter` & `GraphTracker` | `unexplored_lc_share` / `consensus_ema_alpha` / `loop_closure_threshold` | `0.40` / `0.20` / `0.70` |
+| `VLMPerceptionSystem` (`nominal`) | `object_drop_base` / `fov_edge_drop_gain` / `angular_area_decay` / `motion_blur_gain` | `0.06` / `0.18` / `0.008` / `0.0012` |

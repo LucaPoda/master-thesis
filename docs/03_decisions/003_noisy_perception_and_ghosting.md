@@ -1,7 +1,7 @@
 # ADR 003: Dual Rendering & Noisy Perception Node
 
 **Date:** 2026-09-16
-**Status:** #Accepted
+**Status:** Superseded by ADR 005
 
 ## Context
 Moving to the `study/non-deterministic-demo` branch requires testing how noise and hallucinations affect the semantic graph. We need a way to easily compare what the robot "thinks" it sees versus what is actually there, both mathematically and visually.

@@ -2,39 +2,23 @@
 from collections import defaultdict
 from typing import Set, Dict, Tuple, Optional
 from core_types import SemanticState, SpatialRelation
+from qsr_ontology import INVERSE_RELATIONS as _ONTOLOGY_INVERSES
+from qsr_sanitizer import IntraFrameQSRSanitizer
+
 
 class RelationalInferenceEngine:
     """
-    Qualitative Spatial Reasoning (QSR) deductive inference engine based on 
+    Qualitative Spatial Reasoning (QSR) deductive inference engine based on
     composition tables (RCC-8, Freksa 1992, Randell et al. 1992).
-    
+
     Provides:
-    1. Symmetric Inversion Rules:
-       - left <-> right
-       - front <-> back
-       - on-top <-> on-bottom
-       - over <-> under
-       - near <-> near
-    2. Directional Transitive Composition:
-       - (A left B) and (B left C) => (A left C)
-       - (A front B) and (B front C) => (A front C)
-       - (A on-top B) and (B on-top C) => (A over C)
-       - (A over/under/right/back compositions)
-    3. Out-of-Sight Spatial Memory:
-       - Enriches partial observations with topological node consensus memory.
+    1. Safety Guard via IntraFrameQSRSanitizer before closure (prevents Ex Falso Quodlibet cycles).
+    2. Symmetric Inversion Rules (left <-> right, front <-> back, on-top <-> on-bottom, over <-> under, near <-> near).
+    3. Directional Transitive Composition until fixpoint.
+    4. Out-of-Sight Spatial Memory strictly isolated in `recalled_objects` (never polluting `visible_objects`).
     """
 
-    INVERSE_RELATIONS: Dict[str, str] = {
-        "left": "right",
-        "right": "left",
-        "front": "back",
-        "back": "front",
-        "on-top": "on-bottom",
-        "on-bottom": "on-top",
-        "over": "under",
-        "under": "over",
-        "near": "near",
-    }
+    INVERSE_RELATIONS: Dict[str, str] = _ONTOLOGY_INVERSES
 
     TRANSITIVE_COMPOSITIONS: Dict[Tuple[str, str], str] = {
         ("left", "left"): "left",
@@ -51,17 +35,46 @@ class RelationalInferenceEngine:
         ("under", "under"): "under",
     }
 
+    DIRECTIONAL_TRANSITIVE_PREDS: Set[str] = {"left", "right", "front", "back"}
+
+    def __init__(
+        self,
+        enforce_ontology: bool = False,
+        require_near_for_directional: bool = True,
+        use_confidences: bool = True,
+    ):
+        self.enforce_ontology = bool(enforce_ontology)
+        self.require_near_for_directional = bool(require_near_for_directional)
+        self._guard_sanitizer = IntraFrameQSRSanitizer(
+            enforce_ontology=self.enforce_ontology,
+            resolve_conflicts=True,
+            break_cycles=True,
+            use_confidences=use_confidences,
+        )
+
     def infer_relations(self, state: SemanticState) -> SemanticState:
         """
-        Computes the full deductive closure of spatial relations.
-        Returns a new SemanticState containing the observed relations unified with all
-        transitive deductions and symmetric inversions.
+        Computes the sound deductive closure of spatial relations over a sanitized DAG.
+        Guarantees zero antipodal contradictions and zero self-loops.
         """
         if state is None or not state.relations:
             objs = set(state.visible_objects) if state else set()
-            return SemanticState(visible_objects=objs, relations=set())
+            rec = set(state.recalled_objects) if state else set()
+            return SemanticState(
+                visible_objects=objs,
+                relations=set(),
+                recalled_objects=rec,
+                object_confidences=dict(state.object_confidences) if state else {},
+                capture_timestamp=state.capture_timestamp if state else None,
+            )
 
-        known_relations: Set[SpatialRelation] = set(state.relations)
+        clean_state = self._guard_sanitizer.sanitize(state)
+        known_relations: Set[SpatialRelation] = set(clean_state.relations)
+        rel_confs: Dict[SpatialRelation, float] = dict(clean_state.relation_confidences)
+
+        # Enforce local proximity gate (A near C) for directional transitivity whenever
+        # proximity predicates are present in the observation (prevents long-chain explosions).
+        has_near_context = any(r.relation == "near" for r in known_relations)
 
         while True:
             initial_count = len(known_relations)
@@ -70,8 +83,11 @@ class RelationalInferenceEngine:
             inverses = set()
             for rel in known_relations:
                 inv_rel = self.INVERSE_RELATIONS.get(rel.relation)
-                if inv_rel is not None:
-                    inverses.add(SpatialRelation(subject=rel.target, relation=inv_rel, target=rel.subject))
+                if inv_rel is not None and rel.subject != rel.target:
+                    sr_inv = SpatialRelation(subject=rel.target, relation=inv_rel, target=rel.subject)
+                    inverses.add(sr_inv)
+                    if sr_inv not in rel_confs:
+                        rel_confs[sr_inv] = rel_confs.get(rel, 0.8)
             known_relations.update(inverses)
 
             # 2. Transitive Directional Composition
@@ -81,36 +97,59 @@ class RelationalInferenceEngine:
 
             deductions = set()
             for r1 in list(known_relations):
-                # r1 is (A, rel1, B)
                 b = r1.target
                 for r2 in by_subject.get(b, []):
-                    # r2 is (B, rel2, C)
                     c = r2.target
-                    if r1.subject != c:  # Irreflexivity for directional/topological relations
+                    if r1.subject != c:
                         composed_rel = self.TRANSITIVE_COMPOSITIONS.get((r1.relation, r2.relation))
                         if composed_rel is not None:
-                            deductions.add(SpatialRelation(subject=r1.subject, relation=composed_rel, target=c))
+                            if (
+                                self.require_near_for_directional
+                                and has_near_context
+                                and composed_rel in self.DIRECTIONAL_TRANSITIVE_PREDS
+                                and SpatialRelation(r1.subject, "near", c) not in known_relations
+                            ):
+                                continue
+                            sr_new = SpatialRelation(subject=r1.subject, relation=composed_rel, target=c)
+                            # Guard against introducing opposite relation, contact/suspension duplicate, or ontology violation
+                            inv_comp = self.INVERSE_RELATIONS.get(composed_rel)
+                            opp_same = SpatialRelation(subject=r1.subject, relation=inv_comp, target=c) if inv_comp else None
+                            stronger_contact = (
+                                SpatialRelation(subject=r1.subject, relation="on-top", target=c) if composed_rel == "over"
+                                else (SpatialRelation(subject=r1.subject, relation="on-bottom", target=c) if composed_rel == "under" else None)
+                            )
+                            ontology_ok = (not self.enforce_ontology) or (not IntraFrameQSRSanitizer._violates_ontology(sr_new))
+                            if (
+                                opp_same not in known_relations
+                                and (stronger_contact is None or stronger_contact not in known_relations)
+                                and ontology_ok
+                            ):
+                                deductions.add(sr_new)
+                                if sr_new not in rel_confs:
+                                    rel_confs[sr_new] = min(rel_confs.get(r1, 0.8), rel_confs.get(r2, 0.8))
 
             known_relations.update(deductions)
 
-            # Fixpoint reached
             if len(known_relations) == initial_count:
                 break
 
         return SemanticState(
-            visible_objects=set(state.visible_objects),
-            relations=known_relations
+            visible_objects=set(clean_state.visible_objects),
+            relations=known_relations,
+            recalled_objects=set(clean_state.recalled_objects),
+            object_confidences=dict(clean_state.object_confidences),
+            relation_confidences={r: rel_confs.get(r, 0.8) for r in known_relations},
+            capture_timestamp=clean_state.capture_timestamp,
         )
 
     def enrich_with_node_memory(
         self,
         current_observation: SemanticState,
-        node_consensus: Optional[SemanticState]
+        node_consensus: Optional[SemanticState],
     ) -> SemanticState:
         """
-        Enriches a partial observation with persistent relations from a known node's consensus signature.
-        If object B is visible now and belongs to node N's signature, while object A is not currently
-        visible but known to be related to B in node N, infers topological persistence relations.
+        Enriches a localized observation with persistent relations from a known node's consensus signature.
+        Crucially keeps out-of-sight recalled objects in `recalled_objects` without polluting `visible_objects`.
         """
         if current_observation is None:
             return SemanticState()
@@ -124,27 +163,29 @@ class RelationalInferenceEngine:
         out_of_sight = node_objs - current_objs
 
         if not shared_objs or not out_of_sight:
-            # No bridging objects or no out-of-sight objects to persist
             return self.infer_relations(current_observation)
 
         imported_relations: Set[SpatialRelation] = set()
-        imported_objects: Set[str] = set()
+        recalled_objs: Set[str] = set(current_observation.recalled_objects)
 
         for rel in node_consensus.relations:
-            # Transfer relations connecting currently visible shared objects to out-of-sight objects
             connects_shared_to_oos = (rel.subject in shared_objs and rel.target in out_of_sight)
             connects_oos_to_shared = (rel.subject in out_of_sight and rel.target in shared_objs)
             if connects_shared_to_oos or connects_oos_to_shared:
                 imported_relations.add(rel)
-                imported_objects.add(rel.subject)
-                imported_objects.add(rel.target)
+                if rel.subject in out_of_sight:
+                    recalled_objs.add(rel.subject)
+                if rel.target in out_of_sight:
+                    recalled_objs.add(rel.target)
 
-        combined_objects = current_objs | imported_objects
         combined_relations = set(current_observation.relations) | imported_relations
-
         combined_state = SemanticState(
-            visible_objects=combined_objects,
-            relations=combined_relations
+            visible_objects=current_objs,
+            relations=combined_relations,
+            recalled_objects=recalled_objs,
+            object_confidences=dict(current_observation.object_confidences),
+            relation_confidences=dict(current_observation.relation_confidences),
+            capture_timestamp=current_observation.capture_timestamp,
         )
 
         return self.infer_relations(combined_state)

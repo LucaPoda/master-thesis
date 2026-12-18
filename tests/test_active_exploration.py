@@ -85,36 +85,24 @@ class TestActiveExplorationModalTransitions:
 
 
 class TestObstacleHandlingAndKinematicBlocking:
-    """Verifies obstacle avoidance when forward advancement is blocked."""
+    """Verifies purely local bumper obstacle avoidance (ADR 010: zero Cartesian position access)."""
 
     def test_kinematic_blocking_triggers_turn_right(self):
-        controller = ActiveExplorationController(
-            entropy_threshold=1.2,
-            stuck_timeout=0.5,
-            stuck_dist_threshold=0.05
-        )
-        # Low entropy -> desires FORWARD
+        controller = ActiveExplorationController(entropy_threshold=1.2)
         belief = {1: 0.95, 2: 0.05}
-        stuck_state = AgentState(position=np.array([10.0, 10.0, 0.0]), yaw=0.0, pitch=0.0)
-        inputs = PerceptionInput(agent_state=stuck_state)
+        clear_inputs = PerceptionInput(
+            local_proximity={"bumper_hit": False, "front_blocked": False, "left_blocked": False, "right_blocked": False}
+        )
+        cmd1 = controller.get_command(clear_inputs, dt=0.1, belief=belief)
+        assert discretize_command(cmd1) == Action.FORWARD
 
-        # Tick 1: Normal forward advance
-        cmd1 = controller.get_command(inputs, dt=0.2, belief=belief)
-        assert discretize_command(cmd1, agent_state=stuck_state) == Action.FORWARD
-
-        # Tick 2: Position hasn't changed (kinematic block), dt=0.2 (accumulated stuck = 0.2)
-        cmd2 = controller.get_command(inputs, dt=0.2, belief=belief)
-        assert discretize_command(cmd2, agent_state=stuck_state) == Action.FORWARD
-
-        # Tick 3: Still stuck, dt=0.2 (accumulated stuck = 0.4)
-        cmd3 = controller.get_command(inputs, dt=0.2, belief=belief)
-
-        # Tick 4: Accumulated stuck = 0.6 >= stuck_timeout (0.5) -> Triggers obstacle recovery
-        cmd4 = controller.get_command(inputs, dt=0.2, belief=belief)
-        action4 = discretize_command(cmd4, agent_state=stuck_state)
-        
-        assert action4 == Action.TURN_RIGHT
-        assert cmd4.yaw_delta > 0.0
+        # Local bumper hit with left blocked -> deflect RIGHT (-yaw_delta in Panda3D Z-up)
+        hit_inputs = PerceptionInput(
+            local_proximity={"bumper_hit": True, "front_blocked": True, "left_blocked": True, "right_blocked": False}
+        )
+        cmd_rec = controller.get_command(hit_inputs, dt=0.1, belief=belief)
+        assert discretize_command(cmd_rec) == Action.TURN_RIGHT
+        assert cmd_rec.yaw_delta < 0.0
         assert controller.current_mode == "OBSTACLE_RECOVERY"
 
 
@@ -135,3 +123,54 @@ class TestBayesFilterActiveExplorationIntegration:
         filter_.belief = {1: 0.33, 2: 0.33, 3: 0.34}  # H ~ 1.58 bit > 1.2
         cmd_scan = controller.get_command(inputs, dt=0.1)
         assert discretize_command(cmd_scan, agent_state=agent_state) in (Action.TURN_LEFT, Action.TURN_RIGHT)
+
+
+class TestSchmittHysteresisAndAntiBouncer:
+    """Verifies Schmitt-trigger hysteresis around H_th and Visit-Count anti-bouncer frontier selection."""
+
+    def test_schmitt_trigger_prevents_micro_oscillation(self):
+        ctrl = ActiveExplorationController(entropy_high_threshold=1.35, entropy_low_threshold=0.90, min_scan_cooldown=2.5)
+        inp = PerceptionInput()
+
+        # Oscillating mid-band entropy (1.14 - 1.29 bit) must NOT enter scan while not scanning
+        for p in (0.72, 0.65, 0.68):
+            bel = {1: p, 2: (1.0 - p) * 0.5, 3: (1.0 - p) * 0.5}  # 1.14 - 1.29 bit < 1.35
+            cmd = ctrl.get_command(inp, dt=0.1, belief=bel)
+            assert discretize_command(cmd) == Action.FORWARD
+            assert not ctrl.is_active_scanning
+
+        # Spike above 1.35 bit -> enters ACTIVE_LOCALIZATION
+        high_bel = {1: 0.25, 2: 0.25, 3: 0.25, 4: 0.25}  # 2.0 bits
+        cmd_hi = ctrl.get_command(inp, dt=0.1, belief=high_bel)
+        assert discretize_command(cmd_hi) in (Action.TURN_LEFT, Action.TURN_RIGHT)
+        assert ctrl.is_active_scanning
+
+        # Drop into hysteresis deadband (H = 1.0 bit between 0.90 and 1.35) -> stays scanning cleanly!
+        mid_bel = {1: 0.50, 2: 0.50}  # 1.0 bit
+        cmd_hold = ctrl.get_command(inp, dt=0.1, belief=mid_bel)
+        assert discretize_command(cmd_hold) in (Action.TURN_LEFT, Action.TURN_RIGHT)
+        assert ctrl.is_active_scanning
+
+        # Collapse below H_low (0.90 bit) -> exits scan cleanly and commits to FORWARD
+        low_bel = {1: 0.92, 2: 0.08}  # 0.402 bit
+        cmd_exit = ctrl.get_command(inp, dt=0.1, belief=low_bel)
+        assert discretize_command(cmd_exit) == Action.FORWARD
+        assert not ctrl.is_active_scanning
+
+    def test_visit_count_penalty_breaks_corridor_bouncer_loop(self):
+        from agent_state import GraphTracker
+        from core_types import SemanticState
+
+        tracker = GraphTracker()
+        tracker.update_state({-1: 1.0}, SemanticState({"N1_A"}))  # Node 1
+        tracker.update_state({-1: 1.0}, SemanticState({"N2_B"}), action="FORWARD")  # Node 2
+        tracker.update_state({1: 0.95, -1: 0.05}, SemanticState({"N1_A"}), action="BACKWARD")  # Back to Node 1
+        # Repeatedly traverse (1, FORWARD) -> Node 2 (simulating corridor bouncing)
+        for _ in range(3):
+            tracker.edge_visit_counts[(1, "FORWARD")] += 1
+
+        ctrl = ActiveExplorationController(tracker=tracker)
+        inp = PerceptionInput(local_proximity={"bumper_hit": False, "front_blocked": False, "left_blocked": False, "right_blocked": False})
+        cmd = ctrl.get_command(inp, dt=0.1, belief={1: 0.95, 2: 0.05})
+        # High visit count on FORWARD must pivot the robot toward an unexplored turn frontier!
+        assert discretize_command(cmd) in (Action.TURN_LEFT, Action.TURN_RIGHT)

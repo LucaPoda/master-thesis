@@ -4,7 +4,7 @@ This project is a simulated system capable of converting an agent's dynamic visu
 
 ## 🧪 Local Unit & Integration Test Suite
 
-The project includes an exhaustive, fast, and 100% headless test suite executing via `pytest` without invoking any 3D graphics or Web Servers (126 tests total, completing in ~0.3s).
+The project includes an exhaustive, fast, and 100% headless 4-level test suite executing via `pytest` without invoking any 3D graphics or Web Servers (177 tests total, including `hypothesis` property-based verification, completing in ~3s).
 
 **Test Coverage Areas:**
 
@@ -33,35 +33,40 @@ The project structure is organized as follows:
 │   ├── config_map.yaml          # Ground-truth: Stacked zones, alignment grids, clusters
 │   └── ...                      # Dynamic configurations (controllers, view, sensors, filters)
 ├── docs/
-│   ├── 01_system_architecture/  # High-level architecture and subsystem designs
-│   ├── 02_status_reports/       # Phase-by-phase implementation logs
-│   ├── 03_decisions/            # Architectural Decision Records (ADRs)
+│   ├── 01_overview/             # Project goals & glossary (v1/v2)
+│   ├── 02_design/               # Architecture & roadmap (v1/v2)
+│   ├── 03_decisions/            # Architectural Decision Records (ADR 001–010)
 │   ├── 04_thesis_report/        # Methodology, formal proofs, and thesis chapter
-│   │   ├── figures/             # 300 DPI publication plots and vector PDFs
+│   │   ├── figures/             # 300 DPI publication plots and vector PDFs (fig1–fig8)
 │   │   └── methodology_and_results.md
+│   ├── nfr_specs.md             # Phase 7 Non-Functional Requirements & SOTA registry
 │   └── TODO.md                  # Development roadmap and completed milestones
 ├── scripts/
-│   ├── run_benchmarks.py        # Automated 3-way comparative benchmark runner
-│   └── generate_thesis_plots.py # Publication-quality thesis plot generator
+│   ├── run_benchmarks.py        # Phase 7 5-config ablation & Level-1 unit benchmark runner (--quick / --full)
+│   └── generate_thesis_plots.py # Reproducible 8-figure thesis plot generator
 ├── src/
-│   ├── action_model.py          # Qualitative action model (Discretization & Flow)
-│   ├── agent_state.py           # Pure Graph logic, Action-typed edges & Dynamic Consensus
-│   ├── controllers.py           # Keyboard, Replay, Trajectory & ActiveExplorationController
-│   ├── core_types.py            # Interfaces, PerceptionInput, SpatialRelation, SemanticState
-│   ├── graphic_engine.py
-│   ├── index.html               # Vis.js Web UI with Edge diffs, Action labels, & Live Telemetry
+│   ├── action_model.py          # 6-DOF qualitative action model (Panda3D +yaw=TURN_LEFT)
+│   ├── agent_state.py           # Flat Action-Typed View-Graph (ADR 009) & BLOCKED slots (ADR 010)
+│   ├── controllers.py           # Keyboard, Replay, Trajectory (3.0 m/s) & 100% Metric-Free ActiveExplorationController
+│   ├── core_types.py            # SemanticState (+recalled_objects/confidences), ContinuousMotion, PerceptionInput
+│   ├── graphic_engine.py        # Panda3D renderer with pre-perception CollisionTraverser sync
+│   ├── gt_evaluation.py         # Post-hoc GT Oracle replay, CHAIR_i, LC Precision/Recall, Symbolic SPL
+│   ├── index.html               # Vis.js Web UI with robust underscore parsing, parallel edges & live telemetry
 │   ├── interfaces.py            # Base abstract classes for SLAM components
-│   ├── main.py                  # Simulation orchestration and Pipeline IO
+│   ├── main.py                  # Simulation orchestration and single-variable ablation CLI flags
 │   ├── map_generator.py         # Procedural map generation
-│   ├── perception_system.py     # Stochastic VLM perception & frustum oracle
-│   ├── relational_inference.py  # QSR Deductive Engine (RCC-8 / Freksa composition tables)
-│   ├── spatial_consistency.py   # Egocentric spatial consistency validator & gating
-│   ├── spatial_reasoner.py      # Ego-centric Transformation Logic
-│   ├── temporal_filter.py       # Object permanence & relational majority voting
-│   ├── topological_filter.py    # Discrete Topological Bayes Filter (HMM)
+│   ├── nfr_registry.py          # Shared NFR & SOTA verification registry
+│   ├── perception_system.py     # Full symbolic-spatial VLM simulator (3D occlusion, presets, latency)
+│   ├── qsr_ontology.py          # Centralized QSR domains, inverses, predicate parser & support-rank hierarchy
+│   ├── qsr_sanitizer.py         # IntraFrameQSRSanitizer (support-rank ontology + Weighted MFAS DAG)
+│   ├── relational_inference.py  # Sound QSR deductive closure over sanitized DAGs
+│   ├── spatial_consistency.py   # 6-DOF egocentric Freksa consistency validator (per-domain)
+│   ├── spatial_reasoner.py      # Ego-centric QSR directional cones with angular deadzone
+│   ├── temporal_filter.py       # Time-based Working Memory (tau_p=0.65s, dual hysteresis, Temp-Scaled voting)
+│   ├── topological_filter.py    # Discrete Bayes Filter with Tempered Likelihood L^kappa & Weighted IDF-Jaccard
 │   ├── visualizer_server.py     # FastAPI / WebSocket Vis.js bridge
-│   └── world_state.py
-├── tests/                       # Headless Pytest suite (121 tests)
+│   └── world_state.py           # Solid AABB physics, 6-DOF motion noise & local proximity bumper
+├── tests/                       # 4-level headless Pytest suite (177 tests, incl. Hypothesis)
 │   ├── test_action_model.py
 │   ├── test_active_exploration.py
 │   ├── test_agent_state.py
@@ -110,7 +115,7 @@ The script supports arguments to orchestrate map loading, active perception, con
 *   *Note: Running without any map arguments will automatically resume the most recently executed run.*
 
 **Movement Controllers & Execution Modes:**
-*   `--explore`: Engage the autonomous **ActiveExplorationController**, selecting qualitative actions driven by Shannon Entropy minimization ($H(\mathrm{Bel}_t)$): in-place scanning rotations for active disambiguation when $H > 1.2\ \mathrm{bit}$, and forward advancements for active frontier mapping when $H \le 1.2\ \mathrm{bit}$.
+*   `--explore`: Engage the autonomous **ActiveExplorationController**, selecting qualitative actions driven by Shannon Entropy minimization ($H(\mathrm{Bel}_t)$) with Schmitt-Trigger hysteresis: in-place scanning rotations for active disambiguation when $H > 1.35\ \mathrm{bit}$ (exiting below $1.00\ \mathrm{bit}$), and action-frontier expansion when uncertain entropy is resolved.
 *   `--auto`: Engage the **TrajectoryController** for **Passive Deterministic Exploration**. Navigates a strictly structured path through room centers via shared doors, performing 360° scans (`[0, 90, 180, 270]` degrees) at room centers with automatic kinematic stall recovery and map boundary clamping. Serves as an invariant baseline for mapping comparisons.
 *   `Manual WASD`: Default interactive keyboard/mouse mode for first-person 3D exploration.
 *   `--record`: Log manual keyboard/mouse inputs into a trajectory JSON file inside the active run's log directory.
@@ -135,13 +140,13 @@ Open your browser and navigate to http://127.0.0.1:8000 to observe:
 
 ### 4. Automated Comparative Benchmarks & Scientific Evaluation
 
-The repository includes an end-to-end benchmarking and plotting pipeline designed for academic evaluation (Ablation study across Configuration A: Raw Baseline, Configuration B: Temporal Filter Only, Configuration C: Full Proposed System):
+The repository includes an end-to-end benchmarking and plotting pipeline designed for academic evaluation (5-config ablation study across `A`: Raw Baseline, `B1`: +Temporal Memory, `B2`: +Sanitizer & Inference, `B3`: +Freksa Gating & IDF, and `C`: Full Active Exploration):
 
 ```bash
-# 1. Execute the 3-way comparative benchmark suite across environments
-.venv/bin/python scripts/run_benchmarks.py
+# 1. Execute the 5-config comparative benchmark suite (--quick for 3 seeds, --full for 30 seeds + Wilcoxon)
+.venv/bin/python scripts/run_benchmarks.py --quick
 
-# 2. Generate publication figures (300 DPI PNG & vector PDF)
+# 2. Generate all 8 publication figures (300 DPI PNG & vector PDF)
 .venv/bin/python scripts/generate_thesis_plots.py
 ```
 
@@ -151,8 +156,11 @@ Generated plots are placed in `docs/04_thesis_report/figures/`:
 *   `fig3_entropy_comparison.png`: Shannon belief entropy trajectory: Passive Sweep vs. Active Information-Theoretic Exploration.
 *   `fig4_graph_topology_comparison.png`: Topological graph compaction: Raw Baseline over-segmentation vs. Proposed System structure.
 *   `fig5_cartesian_semantic_trajectory.png`: Hybrid Cartesian-Semantic Trajectory & Shannon Entropy Action Profile.
+*   `fig6_ablation_feature_isolation.png`: Phase 7 controlled 5-config single-variable ablation scorecard.
+*   `fig7_gt_oracle_comparison.png`: Post-hoc Ground Truth Oracle perceptual & localization audit.
+*   `fig8_layer_nfr_scorecard.png`: Level-1 isolated layer verification scorecard against NFRs (`docs/nfr_specs.md`).
 
-### 5. Interactive Jupyter Evaluation Notebook (`notebooks/evaluation.ipynb`)
+### 5. Interactive Jupyter Evaluation Notebooks (`notebooks/evaluation.ipynb`, `notebooks/presentation_demo.ipynb`)
 
 An interactive notebook is provided for fast exploration, metric extraction, and on-demand visualization:
 
@@ -167,14 +175,14 @@ An interactive notebook is provided for fast exploration, metric extraction, and
    The notebook calculates all metrics and dynamically outputs and saves all academic figures directly into the specific run folder (`log/<RUN_ID>/`) and `docs/04_thesis_report/figures/`:
    - Single-Run Analysis: `map_and_trajectory.png`, `filter_confidence.png`, `phase3_quantitative_analysis.png`, `topological_graph.png`.
    - Figure 5: `cartesian_semantic_trajectory.png` (Hybrid Cartesian-Semantic Trajectory colored by Shannon Entropy).
-   - Global Thesis Benchmarks (Section 7): Loads `log/benchmarks/benchmark_results.json` to render Figures 1, 2, 3, and 4 inline, saving them at 300 DPI.
+   - Global Thesis Benchmarks: Loads `log/benchmarks/unit_isolation_results.json` and `log/benchmarks/pipeline_benchmark_results.json` to render Figures 1–8 inline and populate automated NFR/SOTA tables (`notebooks/presentation_demo.ipynb` provides the walkthrough presentation view).
 
 ## 📚 Academic Documentation & Research Foundations
 
 - [Thesis Methodology & Results Report](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/methodology_and_results.md): Complete research paper draft with empirical benchmark results, ablation tables, and oral defense guides.
 - [Theoretical Foundations & Deep Q&A](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/theoretical_foundations_and_qa.md): In-depth mathematical justifications:
   - Subsumption of continuous camera noise into discrete VLM error modes.
-  - Analytical and cognitive proof of $N_p = 5$ frames ($500\text{ ms}$) permanence window.
+  - Analytical and cognitive proof of the rate-invariant permanence window ($\tau_p = 0.65\text{ s}$, generalized from the $N_p = 5$ frames / $500\text{ ms}$ baseline).
   - Generalization of egocentric qualitative reasoning to full 6-DOF motion.
   - Recursive Discrete Topological Bayes Filter formalization.
   - Mathematical proof why Jaccard $\ge 0.70$ demands $>82.4\%$ scene overlap for loop closures.

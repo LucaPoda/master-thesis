@@ -24,11 +24,13 @@ class TestQualitativeActionModelDiscretization:
         assert discretize_command(cmd, lin_threshold=0.1, ang_threshold=2.0) == Action.STAY
 
     def test_turn_left(self):
-        cmd = MovementCommand(velocity=np.zeros(3), yaw_delta=-5.0, pitch_delta=0.0)
+        # Panda3D Z-up right-handed: +yaw = CCW = TURN_LEFT
+        cmd = MovementCommand(velocity=np.zeros(3), yaw_delta=5.0, pitch_delta=0.0)
         assert discretize_command(cmd, ang_threshold=2.0) == Action.TURN_LEFT
 
     def test_turn_right(self):
-        cmd = MovementCommand(velocity=np.zeros(3), yaw_delta=5.0, pitch_delta=0.0)
+        # Panda3D Z-up right-handed: -yaw = CW = TURN_RIGHT
+        cmd = MovementCommand(velocity=np.zeros(3), yaw_delta=-5.0, pitch_delta=0.0)
         assert discretize_command(cmd, ang_threshold=2.0) == Action.TURN_RIGHT
 
     def test_forward_local_axis(self):
@@ -41,7 +43,7 @@ class TestQualitativeActionModelDiscretization:
 
     def test_angular_priority_over_linear(self):
         # When both angular and linear exceed threshold, rotation takes precedence
-        cmd = MovementCommand(velocity=np.array([0.0, 2.0, 0.0]), yaw_delta=3.5, pitch_delta=0.0)
+        cmd = MovementCommand(velocity=np.array([0.0, 2.0, 0.0]), yaw_delta=-3.5, pitch_delta=0.0)
         assert discretize_command(cmd, lin_threshold=0.1, ang_threshold=2.0) == Action.TURN_RIGHT
 
     def test_forward_with_agent_state_orientation(self):
@@ -58,7 +60,7 @@ class TestQualitativeActionModelDiscretization:
 
     def test_class_interface(self):
         model = QualitativeActionModel(lin_threshold=0.2, ang_threshold=3.0)
-        cmd_turn = MovementCommand(velocity=np.zeros(3), yaw_delta=-4.0, pitch_delta=0.0)
+        cmd_turn = MovementCommand(velocity=np.zeros(3), yaw_delta=4.0, pitch_delta=0.0)
         assert model.discretize_command(cmd_turn) == Action.TURN_LEFT
         
         cmd_fwd = MovementCommand(velocity=np.array([0.0, 0.5, 0.0]), yaw_delta=0.0, pitch_delta=0.0)

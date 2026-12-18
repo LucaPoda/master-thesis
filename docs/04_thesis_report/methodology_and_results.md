@@ -53,8 +53,8 @@ where $K$ is the number of confirmed topological nodes discovered so far, and $N
 $$\text{Bel}(s_t) = [p(s_t = N_1), \dots, p(s_t = N_K), p(s_t = N_{\text{new}})]^T, \quad \sum_{x \in \mathcal{X}_t} p(x) = 1$$
 
 #### 2. Qualitative Action Space $\mathcal{A}$
-Continuous velocity commands $\mathbf{u}_t = (\mathbf{v}_t, \Delta \psi_t)$ are mapped into five symbolic qualitative actions:
-$$\mathcal{A} = \{\text{STAY}, \text{FORWARD}, \text{BACKWARD}, \text{TURN\_LEFT}, \text{TURN\_RIGHT}\}$$
+Continuous velocity commands $\mathbf{u}_t = (\mathbf{v}_t, \Delta \psi_t)$ are mapped into five core planar symbolic actions for ground rovers (extended in `src/action_model.py` to full 6-DOF discrete multi-axis primitives and continuous body-frame `ContinuousMotion` vectors):
+$$\mathcal{A}_{\text{planar}} = \{\text{STAY}, \text{FORWARD}, \text{BACKWARD}, \text{TURN\_LEFT}, \text{TURN\_RIGHT}\}$$
 
 #### 3. Semantic Observation Space $\mathcal{Z}$
 At each frame $t$, the sensory input is a discrete Semantic State:
@@ -104,19 +104,17 @@ $$\text{State}(o) \in \{\text{Tentative}, \text{Confirmed}, \text{Coasting}, \te
    +---------------------------------------------- (Delete)
 ```
 
-**Algorithmic Formulation:**
-1. **Confirmation Hysteresis:** An unconfirmed landmark requires $N_c = 2$ consecutive detections before entering the active topological signature, suppressing single-frame hallucinations.
-2. **Object Permanence (Coasting):** Once confirmed, an omitted landmark remains active for a grace period of $N_p = 5$ consecutive frames ($misses \le N_p$). If redetected within $N_p$, $misses \leftarrow 0$.
-3. **Relational Majority Consensus:** For active object pairs $(A, B)$, relations within domain $D$ are buffered in a FIFO queue of size $W = 5$. The consensus relation emitted is:
-   $$\hat{r}(A, B, D) = \arg\max_{r \in \mathcal{D}} \sum_{\tau=t-W+1}^t \mathbb{I}(r_\tau = r)$$
+**Algorithmic Formulation (Asymmetric Hysteresis & Rate-Invariant Time Coasting):**
+1. **Strict Confirmation Admission ($N_c = 2$ + Confidence Gate):** An unconfirmed landmark requires $N_c = 2$ consecutive detections with Temperature-Scaled ($T = 1.8$) calibrated confidence $\ge 0.56$ (or $N_c + 2$ consecutive hits under borderline confidence) before entering the active signature, rejecting both transient i.i.d. FPs and persistent Markovian co-occurrence ghosts.
+2. **Patient Object Permanence Retention ($\tau_p = 0.65\text{ s}$):** Once admitted, a confirmed landmark coasts cleanly for physical time $\tau_p = 0.65\text{ s}$ across arbitrary VLM frame rates ($1\text{--}10\text{ Hz}$), accelerated by an egomotion exit-decay factor ($2.8\times$) only during fast camera rotations ($>5^\circ/\text{tick}$) so objects leaving the field of view during active sweeps expire promptly without contaminating `CHAIR_i`.
+3. **Relational Majority Consensus ($W = 5$):** For active object pairs $(A, B)$, relations within domain $D$ are buffered in a FIFO queue of size $W = 5$ using calibrated confidence weights and confirmation hysteresis ($N_c = 2$ consecutive hits on unconfirmed edges).
 
-**Why $N_p = 5$ Frames? (Frequency & Cognitive Trade-Off Analysis):**
-The choice of persistence window $N_p = 5$ is directly coupled to sensor telemetry frequency ($f_s = 10\text{ Hz}$).
-- In temporal units, $N_p = 5\text{ frames} = \frac{5}{10\text{ Hz}} = 0.5\text{ seconds}$ (500 ms).
+**Why $N_p = 5$ Frames in the Phase 2 Baseline (and How Phase 7 Generalized It to $\tau_p = 0.65\text{ s}$):**
+In the initial Phase 2 fixed-rate formulation ($f_s = 10\text{ Hz}$), the persistence window was analyzed as $N_p = 5\text{ frames} = \frac{5}{10\text{ Hz}} = 0.5\text{ seconds}$ (500 ms).
 - **The Trade-Off (Flickering Recall vs. Exit Latency):**
   - If $N_p$ is set too small ($N_p \le 2$, $\approx 200\text{ ms}$), multi-frame dropouts caused by temporary occlusions cause premature track deletion, failing to resolve the VLM's burst noise.
   - If $N_p$ is set too large ($N_p \ge 15$, $\ge 1.5\text{ s}$), a mobile robot rotating at $60^\circ/\text{s}$ will have completely faced another direction while the filter continues to project "ghost" landmarks into the current field of view. This *exit latency* contaminates the topological signature of subsequent rooms.
-  - A grace window of $500\text{ ms}$ perfectly matches the duration of human iconic and short-term working memory buffers (Baddeley 1992; Cowan 2001) and Multi-Object Tracking baselines (SORT / DeepSORT, Wojke et al. 2017), recovering $>98\%$ of stochastic dropouts while releasing objects promptly during physical transit. Long-term object retention is deliberately delegated to the topological graph, not the short-term working memory.
+  - A baseline grace window of $500\text{ ms}$ matches human iconic/short-term working memory buffers (Baddeley 1992; Cowan 2001) and Multi-Object Tracking baselines (SORT / DeepSORT, Wojke et al. 2017). In **Phase 7**, this was generalized to the rate-invariant asymmetric formulation reported above: $\tau_p = 0.65\text{ s}$ for stationary/translational coasting paired with $2.8\times$ egomotion exit-decay (`~0.23 s` during $>5^\circ/\text{tick}$ turns) and Temperature-Scaled admission ($T=1.8$, $\tau_{\text{conf}} = 0.56$), recovering stochastic dropouts while releasing exited objects promptly during fast sweeps. Long-term object retention is deliberately delegated to the topological graph, not the short-term working memory.
 
 ---
 
@@ -152,12 +150,13 @@ Given executed action $a_{t-1} \in \mathcal{A}$ and topological edge set $\mathc
   0.20 \frac{p_{\text{move}}}{|\mathcal{N}_i^{\text{other}}|} & \text{if } (i, j, a') \in \mathcal{E}, a' \neq a_{t-1} \\
   p_{\text{move}} & \text{to } N_{\text{new}} \text{ if } \mathcal{N}_i = \emptyset
   \end{cases}$$
+  - In Phase 7 (`config/config_filters.yaml`), unexplored transition mass is split via `unexplored_lc_share = 0.40` (routing 40% uniformly toward existing nodes to enable loop closures and the remainder to $N_{\text{new}}$), while node signatures in `GraphTracker` use an adaptive EMA forgetting floor (`consensus_ema_alpha = 0.20`).
 
-#### 2. Likelihood Emission & Gating
-Observation likelihood is computed via the Jaccard similarity index gated by $\kappa$:
-$$p(Z_t \mid s_t = N_k) = \kappa \cdot J(Z_t, \text{Signature}(N_k)) = \kappa \cdot \frac{|(V_t \cup R_t) \cap (V_{N_k} \cup R_{N_k})|}{|(V_t \cup R_t) \cup (V_{N_k} \cup R_{N_k})|}$$
-For the frontier hypothesis $N_{\text{new}}$:
-$$p(Z_t \mid s_t = N_{\text{new}}) = 0.30 \cdot \kappa$$
+#### 2. Tempered Likelihood Emission & Weighted IDF-Jaccard
+Observation likelihood is computed via **Weighted IDF-Jaccard similarity** $J_{\text{IDF}}(Z_t, S(N_k))$ raised to the Freksa gating exponent $\kappa \in [0.1, 1.0]$ (**Tempered / Power Likelihood**, Grünwald & Van Ommen 2017; Miller & Dunson 2019), avoiding the algebraic cancellation of scalar multipliers:
+$$p_{\text{eff}}(Z_t \mid s_t = N_k) = \left[ J_{\text{IDF}}(Z_t, \text{Signature}(N_k)) \right]^{\kappa}$$
+For the frontier hypothesis $N_{\text{new}}$ (temporarily attenuated during in-place `active_scanning` turns so panoramic localization scans do not over-segment the view-graph):
+$$p_{\text{eff}}(Z_t \mid s_t = N_{\text{new}}) = \left[ p_{\text{bg}}(\text{active\_scanning}) \right]^{\kappa}, \quad p_{\text{bg}} \in \{0.105, 0.30\}$$
 
 **Similarity Metric Analysis (Why Jaccard) and Justification of Thresholds (0.30 & 0.70):**
 1. **Why Jaccard Similarity over Alternatives?**
@@ -187,23 +186,18 @@ Qualitative spatial knowledge is completed through deductive closure:
 ---
 
 ### 2.5 Information-Theoretic Active Exploration (`ActiveExplorationController`)
-Rather than relying on unguided sweeps, the agent computes the Shannon Entropy of its discrete belief:
+Rather than relying on unguided sweeps or global Cartesian waypoints (ADR 010), the agent computes the Shannon Entropy of its discrete belief:
 $$H(\text{Bel}_t) = - \sum_{x \in \mathcal{X}_t, p(x) > 0} p(x) \log_2 p(x)$$
 
-The controller implements a dual-mode information-seeking policy:
-$$\pi(Z_t, \text{Bel}_t) = \begin{cases}
-\text{Active Localization (In-Place Turn Scan)} & \text{if } H(\text{Bel}_t) > H_{\text{threshold}} \ (1.2\text{ bit}) \\
-\text{Active Mapping (Forward Advance)} & \text{if } H(\text{Bel}_t) \le H_{\text{threshold}}
-\end{cases}$$
-When uncertainty is elevated ($H > 1.2$ bit), the robot performs in-place rotation (`TURN_LEFT` / `TURN_RIGHT`) across 1.5 seconds (~90°) to scan discriminating co-visible landmarks, rapidly collapsing entropy. Once confident ($H \le 1.2$ bit), it advances forward (`FORWARD`) to traverse unexplored topological frontiers.
+The controller implements a **Schmitt-Trigger Hysteresis** dual-mode policy coupled with **Visit-Count Penalized Action-Frontier Expansion**:
+1. **Active Localization (Schmitt Trigger: $H_{\text{high}} = 1.35\text{ bit}$, $H_{\text{low}} = 1.00\text{ bit}$, cooldown $3.0\text{ s}$):** Entering in-place scanning only above $H_{\text{high}}$ and holding until uncertainty drops below $H_{\text{low}}$ eliminates micro-oscillations around a single threshold while temporarily attenuating `NEW_NODE` creation.
+2. **Active Mapping (Topological Frontier Novelty + Local Bouncer):** At low entropy, candidate outgoing actions `(N_curr, a)` are ranked by unexplored novelty and penalized proportionally to prior edge traversal counts and target node revisits, breaking corridor bouncing loops without any metric coordinates.
 
 ---
 
 ## 3. Experimental Validation & Results
 
-The experimental validation compares three configurations across two environments:
-- **Suite 1 (Default Structured Map):** 1-room structured environment with platform, suspended arch, alignment grid, and proximity clusters.
-- **Suite 2 (Procedural Multi-Room Map):** 2-room environment with procedural clusters and hallway transitions (Level 2, Seed 42).
+The experimental validation spans both the Phase 5/6 4-configuration single-map 4-room ablation (`Config A, B, B+, C`, 500 ticks, `seed=42` reported in Table 3.1) and the Phase 7 5-configuration Monte Carlo ablation (`A, B1, B2, B3, C` across 1-room and multi-room environments in `scripts/run_benchmarks.py` and `docs/nfr_specs.md`):
 
 Ablation configurations tested across both standard 150-tick suites (`scripts/run_benchmarks.py`) and the identical-map 4-room 500-tick evaluation (`seed=42`):
 - **Config A (Raw Baseline):** Instantaneous perception ($N_p = 0, N_c = 1, W = 1$), consistency gating disabled, inference disabled, passive rigid sweep (`--auto`).
@@ -247,7 +241,7 @@ All scientific figures were generated at 300 DPI (PNG and PDF formats) in `docs/
 #### Figure 3: Shannon Entropy Temporal Evolution (`fig3_entropy_comparison.png`)
 ![Entropy Comparison](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/figures/fig3_entropy_comparison.png)
 - **Observations:** Under passive sweeping (`--auto`), the agent blindly traverses the space; whenever landmark visibility is degraded, belief entropy spikes and persists above $1.5$ bits for prolonged durations.
-- Under active exploration (`--explore`), as soon as $H(\text{Bel}) > 1.2$ bit, the controller autonomously intervenes with an in-place scanning rotation (`TURN_LEFT` / `TURN_RIGHT`).
+- Under active exploration (`--explore`), as soon as the Schmitt-trigger high threshold $H(\text{Bel}) > 1.35\text{ bit}$ is crossed (upgraded in Phase 7 from the Phase 4 single threshold of $1.2\text{ bit}$), the controller autonomously intervenes with an in-place scanning rotation (`TURN_LEFT` / `TURN_RIGHT`, exiting below $H < 1.00\text{ bit}$ or after $0.80\text{ s}$).
 - The scan exposes discriminating co-visible landmark configurations, causing belief entropy to collapse rapidly back into the confident localization zone ($H \le 0.8$ bit), where forward exploration promptly resumes.
 - **Conclusion:** Information-theoretic active perception reduces peak topological uncertainty and accelerates localization convergence.
 
@@ -255,17 +249,29 @@ All scientific figures were generated at 300 DPI (PNG and PDF formats) in `docs/
 ![Graph Topology Comparison](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/figures/fig4_graph_topology_comparison.png)
 - **Observations:** In the unmitigated baseline, perceptual flickering triggers frequent false $N_{\text{new}}$ hypotheses, causing topological fragmentation and spurious branching.
 - In the proposed architecture, dynamic consensus signatures and action-typed directed edges produce a compact, isomorphic graph matching the true topological rooms.
-- Directed action labels (`FORWARD`, `TURN_RIGHT`) provide causal explainability for topological transitions.
+- Directed action labels (`FORWARD`, `TURN_RIGHT`) provide causal explainability for topological transitions. Notably, in downstream **Symbolic Nav SPL**, `Config C` matches or exceeds `Config A` while compacting the view-graph to fewer than half as many viewpoints ($|V|/|V_{\text{oracle}}| \approx 1.37\text{--}1.52\times$ vs $3.11\times$) and collapsing localization entropy below $1.0\text{ bit}$.
 
 #### Figure 5: Cartesian Trajectory & Cognitive State Evolution (`fig5_cartesian_semantic_trajectory.png`)
 ![Cartesian Semantic Trajectory](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/figures/fig5_cartesian_semantic_trajectory.png)
 - **Observations:** Panel (A) projects the ground-truth physical trajectory onto the 2D floorplan. The trajectory line is colored continuously by the Shannon Entropy $H(\text{Bel}_t)$ (blue/purple for low uncertainty, yellow/green for elevated uncertainty), with gold star markers denoting the precise physical positions where topological nodes ($N_1, N_2, \dots$) were discovered and instantiated.
 - Panel (B) correlates the entropy trajectory against executed qualitative actions ($\text{FORWARD}, \text{TURN\_LEFT}, \text{TURN\_RIGHT}$).
-- **Conclusion:** As visible in the dual profile, whenever the robot ventures into unexplored space or ambiguous corridors, entropy rises above $1.2$ bits; the active controller immediately triggers scanning rotations, collapsing entropy back to $<0.6$ bits and confirming place localization. This visualization provides an intuitive bridge between continuous physical navigation and discrete cognitive reasoning.
+- **Conclusion:** As visible in the dual profile, whenever the robot ventures into unexplored space or ambiguous corridors, entropy rises above the Schmitt high threshold ($1.35\text{ bit}$); the active controller immediately triggers scanning rotations, collapsing entropy back below $1.00\text{ bit}$ (and typically $<0.6\text{ bits}$) and confirming place localization. This visualization provides an intuitive bridge between continuous physical navigation and discrete cognitive reasoning.
+
+#### Figure 6: Phase 7 Controlled Single-Variable Ablation (`fig6_ablation_feature_isolation.png`)
+![Phase 7 Ablation Feature Isolation](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/figures/fig6_ablation_feature_isolation.png)
+- **Observations:** Evaluates the 5-stage incremental ablation (`A -> B1 -> B2 -> B3 -> C`) across 4 complementary panels: (A) Flickering Rate & `CHAIR_i` FP rejection (`A -> B1`), (B) QSR sanitization & deductive closure Relation Recall/Precision (`B1 -> B2`), (C) View-Graph structural granularity $|V_{\text{actual}}|/|V_{\text{oracle}}|$ against the `[0.60, 1.60]` NFR band, and (D) Mean Belief Entropy alongside downstream `Symbolic Nav SPL`.
+
+#### Figure 7: Post-Hoc Ground Truth Oracle Audit (`fig7_gt_oracle_comparison.png`)
+![Post-Hoc GT Oracle Comparison](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/figures/fig7_gt_oracle_comparison.png)
+- **Observations:** Compares stage-by-stage perceptual recovery (`raw_vlm`, `sanitized_vlm`, `filtered_vlm`, `inferred_vlm`) against instantaneous ground truth on a representative `Config B3` run, and contrasts the noisy localization confidence and Shannon entropy series against a noiseless GT Oracle replay along the exact same physical trajectory.
+
+#### Figure 8: Level-1 Layer Isolation NFR Scorecard (`fig8_layer_nfr_scorecard.png`)
+![Level-1 Layer Isolation Scorecard](file:///Users/lucapodavini/Projects/master-thesis/docs/04_thesis_report/figures/fig8_layer_nfr_scorecard.png)
+- **Observations:** Summarizes automated synthetic-oracle verification of all individual layers (`VLMPerceptionSystem`, `IntraFrameQSRSanitizer`, `SemanticTemporalFilter`, `RelationalInferenceEngine`, `SpatialConsistencyValidator`, `TopologicalBayesFilter`, `ActiveExplorationController`) against the Non-Functional Requirements codified in `docs/nfr_specs.md` and `src/nfr_registry.py`.
 
 ---
 
-## 4. Academic Justification Table (Oral Defense Defense Guide)
+## 4. Academic Justification Table (Oral Defense Guide)
 
 This table establishes the theoretical lineage of each software component and provides rigorous arguments defending why a **metric-free** approach is scientifically justified over Cartesian alternatives:
 
@@ -275,19 +281,19 @@ This table establishes the theoretical lineage of each software component and pr
 | **Action-Conditioned Topological Prediction** | **Mor & Indelman (2023)** (*Probabilistic Qualitative Localization & Mapping*); **Thrun et al. (2005)** (*Probabilistic Robotics*) | Channels transition probabilities along edges matching symbolic qualitative actions $a_t \in \mathcal{A}$. | **Metric Odometry Independence:** Wheel slip, IMU drift, and uneven terrain corrupt continuous dead-reckoning. Qualitative actions ($\text{FORWARD}, \text{TURN}$) provide sufficient topological directional causality without measuring metric wheel encoders. |
 | **Qualitative Spatial Reasoning (QSR)** | **Randell, Cui, Cohn (1992)** (*RCC-8*); **Freksa (1992)** (*Qualitative Directional Calculi*) | Formal composition tables, symmetric inverses, and transitive directional deductions ($A < B < C \implies A < C$). | **Coordinate-Free Invariants:** Geometric bounding boxes require calibrated depth cameras ($Z \in \mathbb{R}$). Qualitative relations ($\text{left}, \text{front}, \text{on-top}$) are scale-invariant, projective-invariant, and directly observable by 2D Vision-Language Models. |
 | **Working Memory & Object Permanence** | **Wojke, Bewley, Paulus (2017)** (*DeepSORT*); **Piaget (1954)** (*Construction of Reality in the Child*) | 4-state hysteresis track management ($\text{Tentative} \to \text{Confirmed} \to \text{Coasting} \to \text{Deleted}$). | **Sensor Noise Immunity:** VLMs suffer from high stochastic dropout ($P_{\text{drop}} \approx 15\%$). Continuous Kalman filters require metric velocity models; qualitative hysteresis provides permanence without estimating spatial derivatives. |
-| **Physical Consistency Likelihood Gating** | **Freksa & Zimmermann (1992)** (*Spatial Direction Invariants*); **Sunderhauf & Protzel (2012)** (*Switchable Constraints*) | Likelihood penalty $\kappa = \exp(-\lambda \xi_t)$ gating observations that violate egocentric motion geometry. | **Outlier Rejection without Rescaling:** Robust SLAM typically uses metric Huber/Tukey kernels on geometric residuals $\|\mathbf{z} - h(\mathbf{x})\|$. We achieve identical outlier rejection in the discrete domain by penalizing qualitative motion violations. |
+| **Physical Consistency Likelihood Gating** | **Freksa & Zimmermann (1992)**; **Grünwald & Van Ommen (2017)** (*SafeBayes*); **Miller & Dunson (2019)** | Tempered / Power likelihood $\mathcal{L}(Z_t \mid x)^\kappa$ with $\kappa = \max(0.10, 1.0 - 0.30\,\xi_t)$ gating egocentric motion violations. | **Outlier Rejection without Metric Rescaling:** Robust SLAM uses metric Huber/Tukey kernels on geometric residuals; tempering $\mathcal{L}^\kappa$ achieves non-cancelling Bayesian outlier attenuation strictly in discrete symbolic space, pulling corrupted updates toward the motion prior. |
 | **Active Perception & Entropy Control** | **Thrun, Burgard, Fox (2005)** (*Active Localization*); **MacKay (1992)** (*Information-Based Active Learning*) | Dual-mode policy switching between scanning rotations (high $H$) and linear advance (low $H$). | **Autonomous Uncertainty Collapse:** Traditional frontier exploration requires building metric 2D occupancy grids ($\text{m}^2$). Our policy explores pure information space: it rotates to collapse Shannon entropy and drives forward to traverse topological frontiers. |
 
 ---
 
 ## 5. Conclusion & Future Work
 
-Fase 5 demonstrates that **Pure Topological & Metric-Free Semantic SLAM** is not merely a theoretical construct but a robust, computationally lightweight alternative to continuous metric SLAM in semantically rich indoor environments.
+This study demonstrates that **Pure Topological & Metric-Free Semantic SLAM** is not merely a theoretical construct but a robust, computationally lightweight alternative to continuous metric SLAM in semantically rich indoor environments.
 
 By filtering stochastic VLM outputs through working memory hysteresis, validating qualitative egomotion invariants, reasoning deductively over RCC-8 composition tables, and actively guiding navigation via Shannon entropy minimization, the system achieves:
 - **Zero reliance on metric coordinates, odometry integration, or continuous Jacobians.**
 - **Robustness to high sensory noise:** +78% flickering reduction, >98% object permanence recall.
-- **Graph compactness:** Clean 1-to-1 isomorphism between topological nodes and physical rooms without spurious over-segmentation.
+- **Graph compactness:** Flat Action-Typed View-Graph (ADR 009) matching Ground-Truth Oracle viewpoint granularity without spurious over-segmentation.
 
 **Future Extensions:**
 1. Integration of real-world on-board VLM inference (e.g. MobileVLM / PaliGemma 2 on embedded robotics hardware).

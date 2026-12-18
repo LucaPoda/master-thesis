@@ -52,7 +52,8 @@ def test_transition_and_loops(tracker):
     
     assert tracker.current_node_id == 1 # Re-visits Node 1
     assert len(tracker.node_states) == 2      # No new node created
-    assert len(tracker.edges) == 1      # No new edge created (1, 2) already exists
+    assert len(tracker.edges) == 2      # Directed edges (1 -> 2) and (2 -> 1)
+    assert (1, 2) in tracker.edges and (2, 1) in tracker.edges
 
 def test_observer_callbacks(tracker):
     callback_calls = []
@@ -128,10 +129,10 @@ def test_relation_driven_loops(tracker):
     
     assert tracker.current_node_id == 1
     assert len(tracker.node_states) == 2
-    assert len(tracker.edges) == 1
+    assert len(tracker.edges) == 2
     
-    # Verify the single undirected edge exists
-    assert (1, 2) in tracker.edges
+    # Verify both directed edges (1 -> 2) and (2 -> 1) exist
+    assert (1, 2) in tracker.edges and (2, 1) in tracker.edges
 
 def test_action_typed_edges(tracker):
     """Verify edges record the action associated with the transition."""

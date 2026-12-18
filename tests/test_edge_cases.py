@@ -36,7 +36,7 @@ def test_empty_semantic_state():
     assert changed_back is True
     assert tracker.current_node_id == 1
     assert len(tracker.node_states) == 2  # No new nodes created
-    assert len(tracker.edges) == 1  # Reused existing edge
+    assert len(tracker.edges) == 2  # Directed edges (1 -> 2) and (2 -> 1)
 
 def test_single_object_no_relations():
     """Verify the reasoner gracefully handles a single object without computing pairwise relations."""

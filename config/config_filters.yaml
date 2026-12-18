@@ -1,37 +1,37 @@
 # ==============================================================================
-# Filter Configuration
+# Pure Topological & Metric-Free Semantic SLAM Filter Configuration
 # ==============================================================================
 
-# Active Filter: Discrete Bayesian Filter for Pure Topological Semantic SLAM
-topological_bayes_filter:
-  new_node_prior: 0.1
-  stay_prob: 0.6
-  move_prob: 0.4
-  loop_closure_threshold: 0.70
+# Intra-Frame QSR Sanitizer (Pure Spatial Logic: Irreflexivity + Conflicts + DAG Cycle Removal)
+qsr_sanitizer:
+  enabled: true
+  enforce_ontology: false           # Domain-agnostic Chapter 1 default (opt-in for class-specific priors)
+  resolve_conflicts: true
+  break_cycles: true
 
-# Semantic Temporal Filter: Working Memory for Object Permanence and VLM Denoising
+# Relational Inference Engine (QSR Deductive Closure)
+relational_inference:
+  require_near_for_directional: true # Gate directional transitivity (left/right/front/back) by local 'near'
+
+# Semantic Temporal Filter: Time-Based Working Memory & Calibrated Voting (Asymmetric Hysteresis)
 semantic_temporal_filter:
-  persistence_frames: 5       # Numero massimo di frame di grazia (coasting) prima di considerare un oggetto svanito
-  confirmation_threshold: 2   # Frame consecutivi necessari per confermare un oggetto (anti-allucinazione)
-  relation_window_size: 5     # Dimensione della finestra scorrevole per il voto a maggioranza sulle relazioni
+  persistence_seconds: 0.65         # Retention coasting window for confirmed tracks (650 ms)
+  confirmation_threshold: 2         # Strict consecutive hits required to admit a new landmark
+  relation_confirmation_threshold: 2 # Consecutive/window support required before confirming a new relation
+  relation_window_size: 5           # Sliding window size for confidence-weighted relational voting
+  confidence_temperature: 1.8       # Temperature scaling T for calibrating overconfident VLM logits
+  min_confirm_confidence: 0.56      # Calibrated admission threshold blocking Markovian co-occurrence ghosts
+  egomotion_decay_factor: 2.8       # Exit-decay acceleration under fast camera rotations (>5 deg/tick)
+  use_confidences: true             # Set false (or --no-confidences) for confidence-blind VLM mode
 
-# ==============================================================================
-# Deprecated / Legacy Metric Filters
-# The following filters are metric/Cartesian and have been superseded by the 
-# metric-free Pure Topological Bayes Filter above. Kept only for historical reference.
-# ==============================================================================
-# legacy_metric_filters:
-#   ema:
-#     alpha: 0.3
-#   wls:
-#     p_init: 1.0
-#     r_noise: 0.5
-#   kf:
-#     p_init: 1.0
-#     r_noise: 0.5
-#     q_noise: 0.0001
-#   ekf:
-#     p_init: 1.0
-#     q_noise: 0.0001
-#     base_r_std: 0.005
-#     max_r_std: 0.30
+# Discrete Topological Bayes Filter (Flat Action-Typed View-Graph, ADR 009)
+topological_bayes_filter:
+  new_node_prior: 0.10
+  stay_prob: 0.60
+  move_prob: 0.40
+  relocalization_mix: 0.03          # Pure Bayes uniform global relocalization mix (Kidnapped Robot, Thrun 2005)
+  unexplored_lc_share: 0.40         # Share of unexplored transition mass routed uniformly to existing nodes for loop closure
+  enable_wake_boost: false          # Disabled by default to prevent double-counting likelihood in prior
+  loop_closure_threshold: 0.70
+  consensus_ema_alpha: 0.20         # Adaptive EMA forgetting floor for dynamic scene graph node signatures
+  use_idf_weighting: true           # FAB-MAP style Weighted IDF-Jaccard similarity

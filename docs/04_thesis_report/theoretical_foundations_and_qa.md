@@ -86,6 +86,8 @@ Il campo visivo (FOV) orizzontale della fotocamera è tipicamente di $60^\circ -
 2. **Multi-Object Tracking (MOT Baselines):**
    * Nei benchmark classici di tracking e permanenza come **SORT (Bewley et al., 2016)** e **DeepSORT (Wojke et al., 2017)**, il parametro `max_age` (durata dello stato di coasting prima della delezione della traccia in assenza di rilevamento) è tipicamente calibrato tra $3$ e $10$ frame per frequenze di campionamento a $10-15\text{ Hz}$. Il valore $N_p = 5$ è esattamente la mediana di tale standard.
 
+> **Nota di riconciliazione (Fase 7 — Isteresi Asimmetrica Rate-Invariant):** L'analisi sopra descrive la taratura di base a frequenza fissa $10\text{ Hz}$ ($N_p = 5 \equiv 500\text{ ms}$). Nella versione consolidata in `config/config_filters.yaml` e `src/temporal_filter.py`, il filtro separa esplicitamente **ammissione** e **mantenimento**: l'ammissione richiede $N_c = 2$ hit consecutivi con confidenza calibrata via *Temperature Scaling* ($T = 1.8$, $\tau_{\text{conf}} = 0.56$), mentre il coasting usa il tempo fisico `persistence_seconds = 0.65 s` (invariante su rate $1-10\text{ Hz}$) accelerato di un fattore `egomotion_decay_factor = 2.8` ($\approx 0.23\text{ s}$) durante rotazioni rapide ($>5^\circ/\text{tick}$) per evitare *exit latency* e falsi positivi `CHAIR_i`.
+
 ---
 
 ## 4. Q&A 3: Ragionamento Spaziale Qualitativo e Consistenza nei Movimenti a 6 DoF
@@ -107,10 +109,19 @@ In un sistema puramente qualitativo, non integriamo equazioni differenziali del 
 | **Strafe (Sway Laterale)** | Quadrupedi, Rover Omnidirezionali | `STRAFE_LEFT`, `STRAFE_RIGHT` | Parallasse orizzontale puro: a differenza di `TURN`, il centro di vista non ruota; gli oggetti traslano lateralmente senza rotazione della prospettiva. | Inversioni di profondità $\text{front} \leftrightarrow \text{back}$. |
 | **Heave (Quota Verticale)** | Droni Quadricotteri, Bipedi | `CLIMB` (Su), `DESCEND` (Giù) | Variazione della prospettiva zenitale: salire di quota espande il cono visivo del pavimento; oggetti prima visti di prospettiva frontale passano alla relazione zenitale $\text{on-top}$ delle superfici di appoggio. | Oggetti sul pavimento non possono passare a quote superiori al soffitto. |
 
-### 4.3 Generalizzazione Teorica
-In ogni istante, il set di azioni primitive del robot è:
-$$\mathcal{A} = \{\text{FORWARD}, \text{BACKWARD}, \text{TURN\_L}, \text{TURN\_R}, \text{TILT\_UP}, \text{TILT\_DOWN}, \text{STRAFE\_L}, \text{STRAFE\_R}, \text{CLIMB}, \text{DESCEND}\}$$
-Il motore di consistenza `SpatialConsistencyValidator` necessita unicamente di una tabella di lookup a vicinato concettuale per la coordinata interessata dall'azione attiva, preservando la complessità computazionale $O(|\mathcal{R}|)$ e l'assoluta indipendenza da coordinate metriche.
+### 4.3 Versione Discreta Completa a 6 DoF e Decomposizione Multi-Asse (`--motion-mode discrete`)
+Il modulo `src/action_model.py` + `src/spatial_consistency.py` implementa per intero lo schema discreto a 6 gradi di libertà:
+$$\mathcal{A}_{\text{6DoF}} = \{\text{STAY}, \text{FORWARD}, \text{BACKWARD}, \text{STRAFE\_L}, \text{STRAFE\_R}, \text{CLIMB}, \text{DESCEND}, \text{TURN\_L}, \text{TURN\_R}, \text{TILT\_UP}, \text{TILT\_DOWN}, \text{ROLL\_CW}, \text{ROLL\_CCW}\}$$
+* **Azione dominante vs Movimenti Misti (`discretize_multi_axis`):** per evitare l'esplosione combinatoria di etichette nel grafo pur gestendo sterzate + avanzamento + variazioni di quota contemporanee, `discretize_command()` emette la primitiva dominante per l'etichettatura degli archi, mentre `discretize_multi_axis()` emette la tupla di tutti gli assi ortogonali attivi sopra soglia (es. `('FORWARD', 'TURN_RIGHT', 'CLIMB')`). `is_relation_consistent()` valuta ciascun dominio relazionale (`horizontal`, `depth`, `vertical`) rispetto alle sole azioni attive lungo quell'asse.
+
+### 4.4 Estensione al Modello Continuo a 6 DoF, Rumore di Moto e Calibrazione del Drift (`--motion-mode continuous`)
+Per superare i limiti delle soglie discrete su movimenti misti e robot eterogenei (rover Ackermann, droni, quadrupedi), la versione continua sostituisce l'azione categorica con l'incremento propriocettivo nel **frame locale del robot** (`ContinuousMotion`, `src/core_types.py`):
+$$\mathbf{u}_t = [\Delta x, \Delta y, \Delta z, \Delta\phi, \Delta\theta, \Delta\psi]^T \in \mathbb{R}^6, \qquad \boldsymbol{\sigma}_u = [\sigma_x, \dots, \sigma_\psi]^T$$
+* **Simulazione errori di attuazione + odometria (`WorldState.step_motion`, `config/config_sensors.yaml`):** la fisica esegue $\mathbf{u}_{\text{true}, t} = (\mathbf{I} + \mathbf{S}_{\text{slip}})\mathbf{u}_{\text{cmd}, t} + \mathbf{b}_{\text{act}}\Delta t + \boldsymbol{\epsilon}_{\text{act}}$ (slittamento ruote, vento, asimmetria motori), mentre il filtro riceve solo la lettura rumorosa $\mathbf{u}_{\text{meas}, t} = \mathbf{u}_{\text{true}, t} + \mathbf{b}_{\text{odom}}\Delta t + \boldsymbol{\epsilon}_{\text{odom}}$.
+* **Flusso ottico sferico e Freksa Probabilistico Continuo (`_continuous_transition_violation`):** da $\mathbf{u}_{\text{meas}, t}$ si ricavano i tre flussi apparenti nel FOV (convenzione Panda3D Z-up: $+\Delta\psi$ = rotazione CCW a sinistra $\implies$ oggetti stazionari scorrono a destra $+\Phi_{\text{horiz}}$):
+  $$\Phi_{\text{horiz}} = +\Delta\psi - \text{deg}(\Delta y / \bar{d}), \qquad \Phi_{\text{vert}} = -\Delta\theta - \text{deg}(\Delta z / \bar{d}), \qquad \Phi_{\text{depth}} = \Delta x$$
+  Le transizioni relazionali intra-dominio sono validate in modo continuo pesando il rapporto segnale/rumore rispetto all'incertezza $(\sigma_h, \sigma_v, \sigma_d)$ e distinguendo la parallasse longitudinale (durante `FORWARD`) dalle inversioni antipodali non giustificate.
+* **Diffusione bayesiana continua & Calibrazione del Drift alla Loop Closure (`TopologicalBayesFilter`):** in `predict()`, la probabilità di permanenza decade esponenzialmente con la norma del moto corretta dal bias $p_{\text{stay}}(\mathbf{u}_t) = \text{clip}(\exp(-0.5108\,\|\mathbf{W}(\mathbf{u}_t - \hat{\mathbf{b}}_{\text{drift}})\|_2), 0.35, 0.95)$ e la diffusione sugli archi segue la similarità coseno 6D con i vettori di transizione memorizzati. Alla conferma di una Loop Closure ($\text{Bel}_t(N_k) \ge 0.70$) su un arco già noto, `calibrate_drift()` aggiorna online la stima del bias sistematico $\hat{\mathbf{b}}_{\text{drift}}$ senza mai integrare coordinate cartesiane globali.
 
 ---
 
@@ -135,7 +146,7 @@ $$\overline{\text{Bel}}_t(N_j) = \sum_{i=1}^K P(N_j \mid N_i, a_t) \text{Bel}_{t
 #### Matrice di Transizione Topologica $P(N_j \mid N_i, a_t)$:
 Per ogni nodo sorgente $N_i$:
 1. **Se esiste un arco diretto uscente** $e = (N_i, N_j) \in \mathcal{E}$ etichettato esattamente con l'azione eseguita $\text{action}(e) = a_t$:
-   $$P(N_j \mid N_i, a_t) = \alpha_{\text{match}} \quad (\text{default: } 0.70)$$
+   $$P(N_j \mid N_i, a_t) = \alpha_{\text{match}} \quad (\text{default: } 0.80)$$
 2. **Per gli altri archi uscenti** non corrispondenti all'azione:
    La probabilità residua $(1 - \alpha_{\text{match}})$ viene ripartita uniformemente tra gli archi alternativi per gestire slittamenti o incertezze di esecuzione.
 3. **Se non esistono archi uscenti coerenti** da $N_i$:
@@ -151,16 +162,13 @@ L'indice di Jaccard misura la sovrapposizione tra la vista corrente e la firma d
 $$\mathcal{L}_{\text{semantic}}(Z_t \mid N_k) = J(Z_t, S(N_k)) = \frac{|Z_t \cap S(N_k)|}{|Z_t \cup S(N_k)|}$$
 dove l'unione e l'intersezione operano sull'insieme unificato di identificatori di oggetti e triple relazionali orientate $(O_i, \text{rel}, O_j)$.
 
-#### Gating Lineare Troncato di Consistenza Fisica:
+#### Gating Lineare Troncato & Tempered Likelihood di Consistenza Fisica:
 Se il modulo di ragionamento spaziale rileva $\xi_t$ violazioni delle regole di consistenza concettuale di Freksa rispetto al frame precedente $Z_{t-1}$ dato il movimento $a_t$:
 $$\kappa(Z_t, Z_{t-1}, a_t) = \max(\kappa_{\min}, \; 1.0 - \lambda \cdot \xi_t), \quad \text{con } \lambda = 0.30, \; \kappa_{\min} = 0.10$$
 
-La verosimiglianza complessiva è data dal prodotto:
-$$P(Z_t \mid N_k) = \mathcal{L}_{\text{semantic}}(Z_t \mid N_k) \cdot \kappa(Z_t, Z_{t-1}, a_t)$$
-
-#### Verosimiglianza dell'Ipotesi di Nuovo Luogo $P(Z_t \mid N_{\text{new}})$:
-Ispirandosi al modello generico di sfondo (Background Model) di **FAB-MAP (Cummins & Newman 2008)**:
-$$P(Z_t \mid N_{\text{new}}) = P_{\text{prior\_new}} = 0.30$$
+Per evitare la cancellazione algebrica di uno scalare comune durante la normalizzazione bayesiana, il fattore $\kappa$ opera come **esponente di temperamento (*Tempered / Power Likelihood*, Grünwald & Van Ommen 2017; Miller & Dunson 2019)** sia sui nodi noti sia sull'ipotesi $N_{\text{new}}$:
+$$P_{\text{eff}}(Z_t \mid N_k) = \max(\epsilon, \; \mathcal{L}_{\text{IDF-Jaccard}}(Z_t \mid N_k))^{\kappa}, \qquad P_{\text{eff}}(Z_t \mid N_{\text{new}}) = (0.30)^{\kappa}$$
+Per $\kappa = 1$ si recupera esattamente Bayes standard; per $\kappa \to 0$ tutte le verosimiglianze tendono a $1$, attenuando l'aggiornamento sensoriale corrotto e mantenendo il *posterior* prossimo al *motion prior* $\overline{\text{Bel}}_t$ senza generare falsi `NEW_NODE`.
 
 ### 5.4 Passo 3: Aggiornamento Bayesiano e Normalizzazione
 Applicando il teorema di Bayes:
@@ -191,8 +199,8 @@ $$\eta = \sum_{k=1}^K P(Z_t \mid N_k) \overline{\text{Bel}}_t(N_k) + P(Z_t \mid 
 ### 6.2 Giustificazione Completa delle Soglie del Filtro (`0.30`, `0.35`, `0.55`, `0.70`)
 Nei modelli di riconoscimento di luoghi a sacco di parole semantiche (come FAB-MAP), la probabilità di osservare un ambiente totalmente nuovo non può essere zero né troppo alta:
 * **`P(Z | N_new) = 0.30` (Background Likelihood):** se fosse $\ge 0.50$ ogni fluttuazione del VLM provocherebbe *over-segmentation* continua; se fosse $\le 0.10$ forzerebbe nuove stanze a collassare sui nodi vecchi. Il valore $0.30$ fissa la soglia di scoperta al ~30% di compatibilità con tutti i luoghi noti.
-* **`highest_prob >= 0.35` (Creazione Nuovo Nodo in `AgentStateTracker`):** quando `NEW_NODE` è MAP e supera `0.35` (sopra l'equiprobabilità di 3 stati $1/3 \approx 0.33$), l'espansione di frontiera viene confermata.
-* **`raw_sim >= 0.55` e `shared_cnt >= 2` (Recovery del Prior di Rilocalizzazione in `TopologicalBayesFilter.update`):** su cicli lunghi la credenza locale dei vecchi nodi decade per le transizioni in altre stanze; quando la vista attuale torna ad avere $\ge 55\%$ di Jaccard e almeno 2 oggetti in comune con un nodo storico, il filtro rialza il prior a `0.15` consentendo al bayesiano di rivalutare la chiusura di ciclo.
+* **`highest_prob >= 0.35` (Creazione Nuovo Nodo in `GraphTracker`):** quando `NEW_NODE` è MAP e supera `0.35` (sopra l'equiprobabilità di 3 stati $1/3 \approx 0.33$; elevata a `0.60` durante `active_scanning`), l'espansione di frontiera viene confermata.
+* **`relocalization_mix = 0.03` + `wake_boost` (`raw_sim >= 0.75`, `belief < 0.05`, $\kappa \ge 0.69$) in `TopologicalBayesFilter.update`:** un mixing uniforme $\gamma/K$ garantisce la recuperabilità *Kidnapped Robot* (Thrun et al. 2005, Cap. 8.3), affiancato da un risveglio sensor-resetting (Lenser & Veloso 2000) quando un nodo storico decaduto raggiunge alta similarità ($\ge 0.75$) con un frame cinematicamente consistente.
 * **`lambda = 0.30`, `min_penalty = 0.10` (`SpatialConsistencyValidator`):** con 3 inconsistenze Freksa $\kappa$ scende fino al pavimento `0.10`, sopprimendo l'aggiornamento spurio senza annullare numericamente (`0/0`) la distribuzione.
 
 ### 6.3 Dimostrazione Matematica: Perché la Soglia di Loop Closure $0.70$ è Estremamente Rigida
@@ -238,7 +246,7 @@ $$H(\text{Bel}_t) = - \sum_{k=1}^K \text{Bel}_t(N_k) \log_2 \text{Bel}_t(N_k) - 
 * **Se $H = 0$ bit:** certezza assoluta su un unico stato ($p_k = 1.0$).
 * **Regime normale unimodale ($H \approx 0.72 - 0.88$ bit):** la credenza è divisa solo tra due stati (il nodo corrente e la quota residua su $N_{\text{new}}$: ad es. $[0.80, 0.20] \Rightarrow 0.722\text{ bit}$, $[0.70, 0.30] \Rightarrow 0.881\text{ bit}$).
 * **Limite binario ($H = 1.0$ bit):** massimo matematico per 2 soli stati ($[0.50, 0.50] \Rightarrow \log_2 2 = 1.0\text{ bit}$).
-* **Perché proprio $H > 1.2$ bit?** Superare `1.0 bit` dimostra matematicamente che la massa di probabilità si è dispersa su **almeno $\ge 3$ ipotesi contemporanee**. Il margine `+0.2 bit` sopra la soglia binaria (taratura empirica compresa fra $\log_2 2 = 1.0$ e $\log_2 3 \approx 1.585\text{ bit}$) evita attivazioni premature per piccole code di rumore ($[0.68, 0.28, 0.04] \Rightarrow 1.07\text{ bit}$), facendo partire la scansione rotazionale solo quando la multi-modalità erode davvero l'ipotesi dominante ($[0.60, 0.30, 0.10] \Rightarrow 1.295\text{ bit}$).
+* **Perché proprio $H > 1.2\text{ bit}$ come riferimento nominale (e $[1.00, 1.35]\text{ bit}$ nello Schmitt Trigger di Fase 7)?** Superare `1.0 bit` dimostra matematicamente che la massa di probabilità si è dispersa su **almeno $\ge 3$ ipotesi contemporanee**. Il margine sopra la soglia binaria (taratura compresa fra $\log_2 2 = 1.0$ e $\log_2 3 \approx 1.585\text{ bit}$) evita attivazioni premature per piccole code di rumore ($[0.68, 0.28, 0.04] \Rightarrow 1.07\text{ bit}$), facendo partire la scansione rotazionale solo quando la multi-modalità erode davvero l'ipotesi dominante ($[0.60, 0.30, 0.10] \Rightarrow 1.295\text{ bit}$). Nella Fase 7 il singolo valore `1.2 bit` è stato perfezionato nello Schmitt Trigger $[1.00, 1.35]\text{ bit}$ descritto nella Sezione 7.3.
 
 ### 7.2 Alternative Valutate all'Entropia di Shannon (e Perché Scartate)
 
@@ -248,25 +256,41 @@ $$H(\text{Bel}_t) = - \sum_{k=1}^K \text{Bel}_t(N_k) \log_2 \text{Bel}_t(N_k) - 
 | **Least Confidence ($1 - \max p_i$)** | $1 - p_{(1)}$ | Semplicissima da implementare. | **Cieca alla struttura residua:** $[0.55, 0.45, 0]$ (bivalente) e $[0.55, 0.15, 0.15, 0.15]$ (dispersa su 4 stanze) hanno lo stesso valore $0.45$. |
 | **Margin Sampling ($p_{(1)} - p_{(2)}$)** | $p_{(1)} - p_{(2)}$ | Cattura bene la competizione tra i primi due nodi. | **Ignora dal 3° nodo in poi:** $[0.50, 0.45, 0.05]$ e $[0.40, 0.35, 0.25]$ hanno identico margine `0.05` pur avendo ambiguità topologica diversa. |
 | **Impurità di Gini ($1 - \sum p_i^2$)** | $1 - \sum_i p_i^2$ | Computazionalmente leggera e liscia. | Meno reattiva sulle code piccole rispetto al termine $-p \log_2 p$ e priva del significato discreto in bit ($1.0\text{ bit} = 2\text{ stati}$). |
-| **Expected Information Gain (EIG)** | $H(\text{Bel}_t) - \mathbb{E}[H(\text{Bel}_{t+1} \mid a)]$ | Ottimo bayesiano teorico per la scelta dell'azione $a^*$. | Richiede un modello generativo metrico $P(Z_{t+1} \mid \mathbf{x}, a)$ per prevedere cosa apparirà ruotando di $\Delta\theta$; nel paradigma metric-free è surrogato efficientemente dal trigger su $H(\text{Bel}_t) > 1.2$ + rotazione fisica di acquisizione. |
+| **Expected Information Gain (EIG)** | $H(\text{Bel}_t) - \mathbb{E}[H(\text{Bel}_{t+1} \mid a)]$ | Ottimo bayesiano teorico per la scelta dell'azione $a^*$. | Richiede un modello generativo metrico $P(Z_{t+1} \mid \mathbf{x}, a)$ per prevedere cosa apparirà ruotando di $\Delta\theta$; nel paradigma metric-free è surrogato efficientemente dal trigger su $H(\text{Bel}_t) > 1.35\text{ bit}$ + rotazione fisica di acquisizione. |
 
-### 7.3 Politica di Controllo Duale (Exploitation vs Disambiguation)
-1. **Regime di Bassa Incertezza ($H < 1.2$ bit):**
-   * L'agente persegue la missione di esplorazione territoriale e attraversamento spaziale.
-   * L'azione selezionata è prioritariamente `FORWARD`.
-2. **Regime di Elevata Incertezza / Ambiguità ($H \ge 1.2$ bit):**
-   * Il controllore sospende l'avanzamento e attiva manovre in-place di rotazione informativa (`TURN_LEFT` / `TURN_RIGHT`).
-   * La rotazione a $360^\circ$ espone il VLM a landmark orientati in diverse direzioni cardinali.
-   * Non appena emerge una costellazione di oggetti discriminante, l'aggiornamento bayesiano collassa la distribuzione a posteriori su un nodo specifico o conferma stabilmente la creazione di $N_{\text{new}}$, facendo crollare l'entropia sotto gli $0.8$ bit e consentendo la ripresa della marcia.
+### 7.3 Politica di Controllo Duale con Isteresi di Schmitt (Exploitation vs Disambiguation)
+Per evitare micro-oscillazioni attorno alla soglia nominale $1.2\text{ bit}$, `ActiveExplorationController` implementa un **Trigger di Schmitt** con banda morta $[H_{\text{low}}, H_{\text{high}}] = [1.00, 1.35]\text{ bit}$ e cooldown minimo $3.0\text{ s}$:
+1. **Regime di Bassa Incertezza ($H < H_{\text{low}} = 1.00\text{ bit}$, oppure in assenza di picchi $> 1.35\text{ bit}$):**
+   * L'agente persegue l'espansione delle frontiere topologiche (`ACTIVE_MAPPING`), privilegiando gli slot di azione inesplorati e penalizzando le transizioni ripetute.
+2. **Regime di Elevata Incertezza / Ambiguità ($H > H_{\text{high}} = 1.35\text{ bit}$):**
+   * Il controllore sospende l'avanzamento e attiva manovre limitate di rotazione informativa sul posto (`ACTIVE_LOCALIZATION`: `TURN_LEFT` / `TURN_RIGHT`, durata massima $0.80\text{ s}$) fino al collasso di $H < 1.00\text{ bit}$ o scadenza timeout.
 
 A differenza delle tradizionali metriche basate su griglie a occupazione 2D (Frontier-Based Exploration di Yamauchi, 1997), questo approccio non necessita di misurare metri quadri esplorati, ma ottimizza direttamente la compattezza informativa del grafo cognitivo.
 
 ---
 
-## 8. Guida agli Argomenti per la Discussione Orale di Laurea
+## 8. Q&A 7: Perché un View-Graph Piatto anziché un Grafo Gerarchico a Stanze (Room / Place Super-Nodes)?
+
+> **Domanda:** *Poiché le relazioni egocentriche (`left`, `right`, `front`, `back`) dipendono dall'orientamento della camera, una singola stanza genera più nodi di vista (Viewpoint Nodes). Perché avete scelto di mantenere un View-Graph piatto a un solo livello invece di aggiungere un secondo layer gerarchico di "Room Super-Nodes" o "Place Super-Nodes"?*
+
+### 8.1 Alternative Valutate e Motivazione Architetturale (ADR 009)
+La scelta è documentata formalmente in [ADR 009](file:///Users/lucapodavini/Projects/master-thesis/docs/03_decisions/009_flat_view_graph_over_hierarchical_super_nodes.md) ed è il risultato di un confronto esplicito tra tre paradigmi presenti in letteratura:
+
+| Architettura Valutata | Riferimento in Letteratura | Motivo della Scelta / Scarto |
+| :--- | :--- | :--- |
+| **1. Room Super-Nodes (Gerarchia a Stanze)** | **Hughes et al. (RSS 2022, *Hydra*)**; **Werby et al. (RSS 2024, *HOV-SG*)** | **Scartata:** introduce un'assunzione ambientale troppo forte (che il mondo sia sempre suddiviso in stanze chiuse da muri e porte). Si rompe in spazi aperti, capannoni, corridoi lunghi, open-space o ambienti outdoor; inoltre richiede una segmentazione geometrica metrica (ESDF/GVD) o un classificatore semantico di stanza. |
+| **2. Place Super-Nodes (Clustering View $\to$ Place)** | **Kuipers (2000, *Spatial Semantic Hierarchy*)** | **Valutata e confinata a post-analisi opzionale:** raggruppare le viste collegate da sole rotazioni sul posto (`TURN_*`, `TILT_*`, `STAY`) è cinematicamente valido in qualunque ambiente $SE(3)$ senza assumere stanze. Tuttavia, inserirlo nello stato online del filtro espone a **errori irreversibili di fusione** qualora rumore IMU/slip classifichi una curva traslazionale come rotazione pura. |
+| **3. View-Graph Piatto con Archi Tipizzati per Azione (Scelta)** | **Franz et al. (1998, *View-Graphs*)**; **Cummins & Newman (2008, *FAB-MAP*)**; **Shah et al. (CoRL 2022, *LM-Nav / ViNG*)** | **Adottata:** completamente agnostica rispetto alla geometria dell'ambiente (stanze, grandi sale o spazi aperti), preserva la coerenza egocentrica dei predicati in ogni nodo, mantiene il filtro bayesiano discreto minimale (Rasoio di Occam) ed evita iperparametri di clustering. Poiché ogni arco è etichettato dall'azione (`TURN_*` vs `FORWARD`), l'informazione rotazionale/traslazionale resta comunque implicita e interrogabile *on-demand* a valle. |
+
+### 8.2 Implicazione sulle Metriche di Valutazione
+Adottando un View-Graph piatto, i nodi topologici rappresentano **viste semantiche egocentriche (view-cones)** e non stanze fisiche. Pertanto la compattezza e la non-frammentazione del grafo vengono valutate confrontando la cardinalità dei nodi ricostruiti rispetto ai **Viewpoint dell'Oracolo Ground Truth** lungo la medesima traiettoria (piuttosto che tramite il rapporto rigido `num_nodes / num_rooms`).
+
+---
+
+## 9. Guida agli Argomenti per la Discussione Orale di Laurea
 
 In sede di discussione di tesi magistrale, i punti di forza teorici da rimarcare con convinzione sono:
 
 1. **Assenza Totale di Drift Odometrico:** I sistemi di SLAM metrico accumulano inevitabilmente errore di deriva su traiettorie lunghe, richiedendo pesanti ottimizzazioni non lineari (Bundle Adjustment, Pose-Graph Optimization via g2o/Ceres). Nel nostro paradigma topologico, un luogo semantico è invariante alla deriva geometrica: la chiusura del ciclo è un collasso discreto dello spazio delle probabilità, esente da divergenze numeriche.
-2. **Robustezza alle Allucinazioni del VLM:** Grazie alla combinazione di isteresi temporale (5 frame / 500 ms) e regole di consistenza di Freksa, il sistema assorbe oltre il $78\%$ del flickering percettivo e garantisce oltre il $98\%$ di recall di permanenza degli oggetti.
+2. **Robustezza alle Allucinazioni del VLM:** Grazie alla combinazione di isteresi temporale asimmetrica ($\tau_p = 0.65\text{ s}$ rate-invariant, $N_c = 2$ con Temperature Scaling $T = 1.8$ e decadimento accelerato $2.8\times$ in rotazione) e regole di consistenza di Freksa, il sistema abbatte drasticamente il flickering percettivo e preserva un elevato recall di permanenza degli oggetti.
 3. **Efficienza Computazionale:** L'intera pipeline (filtro temporale, motore inferenziale transitivo, consistenza qualitativa, filtro bayesiano topologico ed entropia di Shannon) viene eseguita in tempo reale a frequenza superiore a $100\text{ Hz}$ in Python puro su una comune CPU, risultando ideale per sistemi embedded e robot con risorse di calcolo limitate.

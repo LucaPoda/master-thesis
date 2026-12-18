@@ -76,3 +76,33 @@ semantic_temporal_filter:
 ### Negative / Trade-Offs
 - **Detection Latency:** A delay of $\text{confirmation\_threshold} - 1$ frames is introduced before newly visible objects are recognized by the agent.
 - **Exit Latency:** Coasting causes an object to linger for $\text{persistence\_frames}$ after the agent has genuinely navigated away from it.
+
+---
+
+## 5. Addendum — Evolution of Time-Based vs. Frame-Based Mechanisms & `CHAIR_i` Trade-Off (Dec 2026)
+
+> *Note: Sections 1–4 above are preserved verbatim to retain the full historical design trail. This addendum documents the subsequent refinement of `SemanticTemporalFilter` (`src/temporal_filter.py`) for asynchronous real VLMs (`1–10 Hz`) and the rationale behind keeping selected sub-mechanisms frame-based.*
+
+### 5.1 What Migrated to Physical Seconds vs. What Intentionally Remained Frame-Based
+
+As the pipeline evolved toward asynchronous VLMs running at variable inference rates (`1–10 Hz`), we explicitly separated **physical-time retention** from **discrete-sample statistical consensus**:
+
+| Sub-Mechanism | Unit | Current Parameter (`config_filters.yaml`) | Design Rationale |
+| :--- | :---: | :--- | :--- |
+| **Object Exit Permanence (*Coasting*)** | **Physical seconds (`dt`)** | `persistence_seconds: 0.65` + `egomotion_decay_factor: 2.8` when `\|Δyaw\| > 5°` (`~0.23 s` on turns) | Whether a vanished landmark has genuinely exited the camera frustum depends on **physical elapsed time and robot egomotion**, not VLM frame rate. Measuring `miss_elapsed_s += dt * turn_accel` ensures rate-invariant permanence across `2–10 Hz`. |
+| **Initial Object & Relation Admission** | **Discrete frames (hits)** | `confirmation_threshold: 2` (`4` if calibrated conf `< 0.56`); `relation_confirmation_threshold: 2` | Confirming a new entity requires at least **two independent visual observations** ("photographs") agreeing on its presence; wall-clock elapsed time alone cannot confirm an unseen object. *(A hybrid constraint `≥ 2 frames AND ≥ Δt` would only become relevant for ultra-high-rate `30–60 Hz` sensors where consecutive frames are nearly identical.)* |
+| **Relational Majority Voting Window** | **Discrete frames (`deque`)** | `relation_window_size: 5` | A **majority voter** requires a minimum odd count of discrete samples (`3–5`) to outvote a single-frame relational swap (`left ↔ right`). A pure wall-clock window (e.g. `0.5 s`) at `2 Hz` would shrink to **1 sample**, collapsing majority voting completely. |
+
+### 5.2 Known Trade-Off & Future Adaptation for Low-Rate VLMs (`1–2 Hz`)
+- **At `5–10 Hz` (current benchmark regime):** `relation_window_size = 5` spans `0.5–1.0 s`, matching `persistence_seconds = 0.65 s` cleanly. Moreover, when an object exits the FOV during a fast turn, `_prune_relation_buffers` purges its relational queues immediately.
+- **At `1–2 Hz` under rapid motion:** `5` discrete frames span `2.5–5.0 s`, which can introduce **relational inertia** if two co-visible objects invert relative orientation while both remain in view.
+- **Planned future refinement (live VLM phase):** Keep discrete sampling (never pure wall-clock truncation), but either reduce `W` (e.g., `W = 3`) or introduce **time-/motion-decayed vote weights** inside the sliding buffer so older votes smoothly lose weight during rapid egomotion while preserving multi-sample consensus.
+
+### 5.3 Impact on `CHAIR_i` Evaluation & Presentation Framing
+- `CHAIR_i` measures exclusively **instance-level False Positives** ($|O_{\text{pred}}(t) \setminus O_{\text{GT}}(t)| / |O_{\text{pred}}(t)|$).
+- The two halves of the asymmetric hysteresis push `CHAIR_i` in **opposite directions**:
+  1. **Admission hysteresis (`confirmation_threshold = 2`)** *reduces* `CHAIR_i` by rejecting single-frame VLM hallucinations (at the cost of 1-frame entry lag / temporary FN).
+  2. **Exit-latency coasting (`persistence_seconds = 0.65 s`)** *inflates raw `CHAIR_i`* because real physical objects that just exited the FOV remain in working memory briefly to prevent flickering and survive VLM blackouts.
+- **Reporting standard (for thesis & presentation):** Raw `CHAIR_i` must always be decomposed into:
+  - **True Ghost Hallucination Rate:** genuine hallucinated entities (`GHOST_*` prefix in simulation, empirically verified with `0.00%` residual spurious ID-switch FPs across 10 seeds; on live VLMs, evaluated against a causal GT visibility window $\bigcup_{\Delta \in [0, \tau_p]} O_{\text{GT}}(t - \Delta)$).
+  - **Exit-Latency Coasting Rate:** genuine physical landmarks briefly retained after leaving the instantaneous frustum.
