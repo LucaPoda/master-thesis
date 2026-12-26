@@ -1,0 +1,90 @@
+{
+  "groups": {
+    "math_foundations": {
+      "source_type": "analytical",
+      "suite_id": null,
+      "run_ids": [],
+      "figures": [
+        "smoothness_diagnostics.png"
+      ],
+      "updated_at": "2026-12-26T17:48:05+01:00"
+    },
+    "exploration_2d_comparison": {
+      "source_type": "suite",
+      "suite_id": "bench_2d_explorers__20261226_151228",
+      "run_ids": [
+        "bench_2d_explorers_2obj_sweep_probe_clf_cbf_holo__20261226_151228",
+        "bench_2d_explorers_2obj_active_frontier_clf_cbf___20261226_151229",
+        "bench_2d_explorers_2obj_orbit_port_clf_cbf_holon__20261226_151232",
+        "bench_2d_explorers_2obj_unexplored_port_clf_cbf___20261226_151232",
+        "bench_2d_explorers_2obj_nbv_set_cover_clf_cbf_ho__20261226_151232",
+        "bench_2d_explorers_3obj_sweep_probe_clf_cbf_holo__20261226_151233",
+        "bench_2d_explorers_3obj_active_frontier_clf_cbf___20261226_151247",
+        "bench_2d_explorers_3obj_orbit_port_clf_cbf_holon__20261226_151314",
+        "bench_2d_explorers_3obj_unexplored_port_clf_cbf___20261226_151317",
+        "bench_2d_explorers_3obj_nbv_set_cover_clf_cbf_ho__20261226_151320"
+      ],
+      "figures": [
+        "explorers_comparison.png",
+        "explorers_speed_and_steps.png"
+      ],
+      "updated_at": "2026-12-26T17:48:06+01:00"
+    },
+    "navigation_controllers": {
+      "source_type": "suite",
+      "suite_id": "bench_nav_controllers__20261226_151323",
+      "run_ids": [
+        "bench_nav_controllers_2obj_active_frontier_funne__20261226_151323",
+        "bench_nav_controllers_2obj_active_frontier_clf_c__20261226_151326",
+        "bench_nav_controllers_2obj_active_frontier_clf_c__20261226_151328"
+      ],
+      "figures": [
+        "navigation_controllers.png"
+      ],
+      "updated_at": "2026-12-26T17:48:07+01:00"
+    },
+    "scalability_multiobj": {
+      "source_type": "suite",
+      "suite_id": "bench_scalability__20261226_152450",
+      "run_ids": [
+        "bench_scalability_2obj_default_nbv_set_cover_clf__20261226_152450",
+        "bench_scalability_3obj_default_nbv_set_cover_clf__20261226_152451",
+        "bench_scalability_4obj_touching_cluster_nbv_set___20261226_152453",
+        "bench_scalability_5obj_default_nbv_set_cover_clf__20261226_152503",
+        "bench_scalability_10obj_default_nbv_set_cover_cl__20261226_152529"
+      ],
+      "figures": [
+        "scalability_weighted_metrics.png",
+        "scalability_growth_and_time.png"
+      ],
+      "updated_at": "2026-12-26T17:48:08+01:00"
+    },
+    "panda3d_and_occlusion": {
+      "source_type": "suite",
+      "suite_id": "bench_panda3d__20261226_152654",
+      "run_ids": [
+        "bench_panda3d_2obj_default_active_frontier_clf_c__20261226_152654",
+        "bench_panda3d_2obj_default_active_frontier_clf_c__20261226_152656",
+        "bench_panda3d_2obj_default_active_frontier_clf_c__20261226_152703",
+        "bench_panda3d_3obj_default_active_frontier_clf_c__20261226_152708"
+      ],
+      "figures": [
+        "panda3d_validation.png"
+      ],
+      "updated_at": "2026-12-26T17:48:08+01:00"
+    },
+    "concepts_and_geometry": {
+      "source_type": "analytical",
+      "suite_id": null,
+      "run_ids": [],
+      "figures": [
+        "fig1_cone_and_relations.png",
+        "fig2_slices_and_fibre.png",
+        "fig3_state_graph_and_walls.png",
+        "fig4_gradient_and_transition.png",
+        "fig5_occlusion_3d_paradox.png"
+      ],
+      "updated_at": "2026-12-26T17:48:05+01:00"
+    }
+  }
+}

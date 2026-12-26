@@ -48,28 +48,52 @@ Questo documento definisce il pattern software scelto per evitare complessità i
 
 | Modulo `v2` (`src/`) | Stato in `v3` | Ruolo previsto nella nuova architettura |
 | :--- | :---: | :--- |
-| [qsr_sanitizer.py](file:///Users/lucapodavini/Projects/master-thesis/src/qsr_sanitizer.py) | **Riutilizzato** | Garantisce che `left of` e `in front of` emessi da un VLM reale formino sempre **ordini totali** (DAG privi di cicli e contraddizioni). |
-| [temporal_filter.py](file:///Users/lucapodavini/Projects/master-thesis/src/temporal_filter.py) | **Riutilizzato** | Isteresi + consensus window essenziali per stabilizzare il sensore VLM reale vicino ai muri $g_k = 0$ (anti-chatter degli eventi). |
-| [relational_inference.py](file:///Users/lucapodavini/Projects/master-thesis/src/relational_inference.py) | **Adattato** | Completa coppie omesse dal VLM negli ordini totali (`require_near_for_directional=False` in stanze piccole). |
-| [spatial_consistency.py](file:///Users/lucapodavini/Projects/master-thesis/src/spatial_consistency.py) | **Adattato** | Riallineato alle 3 invarianze esatte del PDF (**R1**: rotazione sul posto non cambia relazioni tra oggetti che restano visibili; **R2/R3**: traslazione flippa al più 1 muro alla volta). |
-| [topological_filter.py](file:///Users/lucapodavini/Projects/master-thesis/src/topological_filter.py) | **Differito** | Non necessario finché vale l'assunzione **E3** (stati connessi e oggetti distinti); rientra in gioco quando si rilassa E3 (rumore + *perceptual aliasing* / loop closure). |
-| [agent_state.py](file:///Users/lucapodavini/Projects/master-thesis/src/agent_state.py) & `ActiveExplorationController` | **Sostituito** | Sostituiti dallo State Graph con archi `(muro w, rot/trans)`, esplorazione *Sweep + Probe* e navigazione *Dijkstra + Funnel*. |
+| [qsr_sanitizer.py](../../../src/qsr_sanitizer.py) | **Riutilizzato** | Garantisce che `left of` e `in front of` emessi da un VLM reale formino sempre **ordini totali** (DAG privi di cicli e contraddizioni). |
+| [temporal_filter.py](../../../src/temporal_filter.py) | **Riutilizzato** | Isteresi + consensus window essenziali per stabilizzare il sensore VLM reale vicino ai muri $g_k = 0$ (anti-chatter degli eventi). |
+| [relational_inference.py](../../../src/relational_inference.py) | **Adattato** | Completa coppie omesse dal VLM negli ordini totali (`require_near_for_directional=False` in stanze piccole). |
+| [spatial_consistency.py](../../../src/spatial_consistency.py) | **Adattato** | Riallineato alle 3 invarianze esatte del PDF (**R1**: rotazione sul posto non cambia relazioni tra oggetti che restano visibili; **R2/R3**: traslazione flippa al più 1 muro alla volta). |
+| [topological_filter.py](../../../src/topological_filter.py) | **Differito** | Non necessario finché vale l'assunzione **E3** (stati connessi e oggetti distinti); rientra in gioco quando si rilassa E3 (rumore + *perceptual aliasing* / loop closure). |
+| [agent_state.py](../../../src/agent_state.py) & `ActiveExplorationController` | **Sostituito** | Sostituiti dallo State Graph con archi `(muro w, rot/trans)`, esplorazione *Sweep + Probe* e navigazione *Dijkstra + Funnel*. |
 
 ---
 
-## 3. Roadmap Incrementale in 4 Tappe
+## 3. Roadmap Incrementale (`v3.0` / `v3.1` / `v3.2`)
 
-1. **Tappa 0 — Sandbox 2D Analitica (Pure Python/NumPy, zero ROS/3D):**
-   * Implementare `se2_walls.py` (Slide 26–30), `Sweep + Probe` (Slide 39) e `Dijkstra + Funnel` (Slide 44).
-   * Target di verifica: replicare i numeri delle Slide 40 e 46 (**2 oggetti $\to$ 7 stati, 14 archi, 42/42 coppie raggiunte; 3 oggetti $\to$ ~28 stati, ~75 archi, 60/60 coppie random**).
-2. **Tappa 1 — Ambiente 3D Semplice (Camera Libera) + Oracolo GT:**
-   * Collegare il core della Tappa 0 via `Local3DAdapter` / `ROS2Adapter` (Gazebo Harmonic su Ubuntu o MuJoCo/Panda3D leggero su Mac M2) a una stanza singola con 3–5 forme geometriche ben separate sul piano.
-3. **Tappa 2 — Sostituzione Oracolo $\to$ `QualitativeSensor` Reale (`YOLOE` / `Qwen-VL`) + Filtri v2:**
-   * Attaccare `YoloDepthSensor` e `SimpleVLMSensor` sullo stream `/camera/image_raw` attivando `IntraFrameQSRSanitizer`, `SemanticTemporalFilter` e controllo invarianze R1–R3.
-4. **Tappa 3 — Contributi di Ricerca Aperti (Slide 46) & Robot Fisico:**
-   * Stima online di $\hat{p}_i$ e dei muri $g_k$ dai soli eventi di *Sweep* + odometria locale (rimozione mappa nota a priori).
-   * Mitigazione punti di stallo del gradiente (*vortex potential*).
-   * Passaggio da camera libera a robot fisico (Gazebo con fisica $\to$ rover reale) e, se disponibile, rilassamento di **E3** (istanze duplicate / aliasing).
+Per la formalizzazione completa dei fix matematici, delle decisioni architetturali e dei riferimenti bibliografici si vedano [04_sstates_critical_analysis_and_v3_design.md](04_sstates_critical_analysis_and_v3_design.md) e [ADR 011 — `v3.0` vs `sstates` (Prof. Palopoli)](../../03_decisions/011_v3_semantic_states_vs_sstates_prototype.md).
+
+### `v3.0` — Core Esagonale, Controllo CLF-CBF-QP, Esplorazione Attiva & Panda3D GT Demo (release corrente)
+1. **Isolamento & Ports/Adapters (`src/v3/`):**
+   * 6 protocolli espliciti in `src/v3/ports.py` (`RobotEnv`, `OracleGeometryProvider`, `QualitativeSensor`, `StateResolver`, `CellController`, `Explorer`).
+   * Convenzione unica **ROS REP-103** nel core; conversione Panda3D confinata in `src/v3/adapters/panda3d_env.py`.
+   * Zero modifiche a `src/*.py` e regressione 177/177 `v2`.
+2. **Fix Matematici & Simbolici:**
+   * `se2_cells.py`: distanze lisce esatte ($g_i^{\max}, g_i^{\min}, g_i^\pm, h_{ab}^L, h_{ab}^F$), esclusione liscia *soft-max* $e_j(x)$ dinamica e metrica Riemanniana su $SE(2)$.
+   * `walls.py`: deduzione puramente simbolica da $z_0 \triangle z_1$ e verifica R1–R3 non distruttiva.
+   * `graph.py`: `StateGraph` $O(1)$ con `NodeID` disaccoppiato da `View`, `StateResolver` pluggable (`ExactViewResolver` + `AliasingAwareResolver`) e telemetria streaming JSONL.
+3. **Controllo Sicuro & Esplorazione Autonoma:**
+   * `controllers.py`: `FaceTargetedFunnel` e `CLFCBFCellController` (QP SLSQP olonomo e differential-drive con `vy=0`, CBF dure su ostacoli anche fuori FOV e pareti).
+   * `explorer.py`: `SweepAndProbe` (baseline fedele alle slide con guardia collisioni) e `ActiveFrontierExplorer` (autonomo senza `star_vertices`, guidato da frontiere di fibra $S^1$, *order-type gap* e utilità informativa).
+4. **Valutazione GT, Panda3D & Relazione:**
+   * `gt_graph.py`: Reachable Free-Space GT State Graph (con *tight bounds* automatici sulla regione attiva e risoluzione convergente `n_xy=140, n_theta=72`) e metriche P/R/F1 separate per archi di visibilità vs relazioni.
+   * `oracle_explorer.py`: `OracleUpperBoundExplorer` isolato e usato **esclusivamente per benchmark** (zero dipendenze dai moduli core *metric-free*) per quantificare il divario di efficienza tra approccio metrico-oracolo e approccio 100% *metric-free*.
+   * Mappe dedicate `config/v3_room_2obj.yaml` e `config/v3_room_3obj.yaml`, diagnostico `occlusion_3d=False/True`, bridge live WebSocket, CLI `scripts/run_v3_cli.py`, Web Dashboard interattiva `scripts/run_v3_web_visualizer.py` e report Markdown raggruppato `docs/04_thesis_report/v3_baseline/report.md` (`scripts/build_v3_report.py`) con figure didattiche ed empiriche nello stile IDRA/Palopoli.
+
+### `v3.0.1` — Baseline Solida, GT Matematico Esatto, Replay per Sotto-Task, CLI Unificata & Report MD (completata)
+* **Configurazione globale YAML per dominio:** `config/v3_sensor.yaml`, `v3_controllers.yaml`, `v3_scenarios.yaml`, `v3_benchmarks.yaml`, `v3_web.yaml`, `v3_report.yaml`, caricati da `src/v3/config.py` (zero parametri hardcoded duplicati).
+* **GT Matematico Esatto & Metriche Pesate:** `src/v3/exact_gt.py` (arrangiamento planare + fibra $S^1$ analitica, zero errori di discretizzazione su griglia) con fallback griglia in `gt_graph.py` per `occlusion_3d=True`, più copertura pesata su area 2D (`m²`), volume $SE(2)$ (`m²·rad`) e misura degli archi.
+* **Esploratori *metric-free* avanzati & pulizia codice:** `src/v3/exploration_utils.py` condivisa tra `explorer.py` (`SweepAndProbe`, `ActiveFrontierExplorer`) e `explorers_advanced.py` (`LandmarkOrbit`, `UnexploredPort`, `TopometricNBV` fino a 10 oggetti). Scenari unificati in `src/v3/scenarios.py`, factory/cache LRU/formatters in `src/v3/runtime.py`, zero `assert` runtime in `src/v3/`.
+* **CLI headless unificata & Replay per sotto-task:** `src/v3/cli.py` (`scripts/run_v3_cli.py`) con sottocomandi `run`, `benchmark`, `runs list/rename` e `report`. Ogni run viene salvata in `log/v3_runs/<label>__<timestamp>/` (`manifest.json` + `events.jsonl.gz` compresso adattivo + checkpoint iniziale per ogni sotto-task `explore`, `nav_1..nav_k`), rinominabile preservando il timestamp.
+* **Web UI a 2 schede & payload delta:** Tab 1 (*Esplorazione & Navigazione*) con toggle **`Live | Replay`** (scrubber, play/pause, selezione sotto-task, rinomina run e ispezione geometrica su `/api/replay/*`); Tab 2 (*Laboratorio Movimenti Isolati*) su grafo completo esatto (`320×320`, bordi vettoriali, transizioni animate e payload delta). Linguaggio naturale italiano + formula unificato tra Web e Report.
+* **Report Markdown raggruppato per run/suite:** `src/v3/reporting.py` (`scripts/build_v3_report.py`) genera `docs/04_thesis_report/v3_baseline/report.md`, `figs/<group>/` e `report_manifest.json` garantendo che grafici e tabelle correlati di ogni gruppo provengano dalla stessa run/suite nominata.
+
+### `v3.1` — Rimozione `OracleGeometryProvider` dal Controllo & Percezione Reale
+* Stima online delle posizioni $\hat{p}_i$ e dei muri $g_k$ dai soli eventi di *Sweep* + odometria locale (spostando il controllo fuori dall'oracolo metrico GT).
+* Integrazione di `YoloDepthSensor` e `SimpleVLMSensor` dietro `QualitativeSensor`, attivando `IntraFrameQSRSanitizer` e `SemanticTemporalFilter` ereditati dalla `v2` (debounce anti-chatter sui muri $g_k \approx 0$).
+* Ablation comparativa `C0 (Oracle)` vs `C2 (YOLOE + Depth)` vs `C3 (Qwen-VL Edge)`.
+
+### `v3.2` — Rilassamento E3 (Aliasing / Loop Closure), Oggetti Multipli & Robot Reali
+* Connessione di `TopologicalBayesFilter` dietro il protocollo `StateResolver` per gestire *perceptual aliasing* e istanze duplicate (disambiguazione via *order type* e descrizioni VLM).
+* Adapter sottile `ROS2Adapter` (`rclpy` per Gazebo Harmonic / rover fisici IDRA Lab) e validazione su piattaforma reale (LIMO omnidirezionale o differential-drive sfruttando il supporto `kinematics="diff_drive"` già validato in `v3.0`).
 
 ---
 

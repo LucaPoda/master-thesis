@@ -1,0 +1,49 @@
+# Semantic States v3 — Web UI, Replay sampling, and shared IDRA/Palopoli visual theme
+protocol_version: v3.1-ros-ready
+
+grid:
+  partition_nx: 320
+  partition_ny: 320
+  node_area_nx: 160
+  node_area_ny: 160
+  node_area_n_theta: 72
+  gradient_grid_n: 31
+  sandbox_gradient_grid_n: 31
+
+cache:
+  gt_cache_max: 16
+  area_cache_max: 48
+  partition_cache_max: 24
+
+replay:
+  pos_delta_m: 0.06
+  angle_delta_deg: 4.0
+  max_step_gap: 20
+  max_reasoning_log: 220
+
+palette:
+  red: "#C8102E"
+  blue: "#2E66B2"
+  black: "#333333"
+  gt_ghost: "#C8C8C8"
+  explore: "#3b82f6"
+  nav: "#0f766e"
+  gold: "#f59e0b"
+  node_fill: ["#f3f4f6", "#dbeafe", "#fce7f3", "#dcfce7", "#fef3c7"]
+  node_vivid: ["#64748b", "#3b76c4", "#c44578", "#2d9a6a", "#c98a1c"]
+  node_dark: ["#334155", "#1e3a8a", "#9d174d", "#065f46", "#92400e"]
+  empty_color:
+    soft: [226, 232, 240]
+    vivid: [172, 186, 204]
+    dark: "#475569"
+  state_palette:
+    - {soft: [165, 203, 240], vivid: [74, 134, 212], dark: "#26599c"}
+    - {soft: [242, 185, 160], vivid: [217, 118, 82], dark: "#9c4728"}
+    - {soft: [152, 219, 185], vivid: [58, 168, 120], dark: "#1e6e4b"}
+    - {soft: [204, 184, 232], vivid: [134, 98, 196], dark: "#5b3a96"}
+    - {soft: [242, 218, 138], vivid: [204, 158, 42], dark: "#8c6914"}
+    - {soft: [148, 214, 218], vivid: [46, 152, 164], dark: "#19636c"}
+    - {soft: [238, 174, 196], vivid: [198, 88, 128], dark: "#8c2f54"}
+    - {soft: [196, 219, 148], vivid: [122, 162, 62], dark: "#4d6b20"}
+    - {soft: [176, 188, 235], vivid: [92, 110, 198], dark: "#3b4c9e"}
+    - {soft: [226, 196, 168], vivid: [176, 126, 86], dark: "#7a4f2c"}

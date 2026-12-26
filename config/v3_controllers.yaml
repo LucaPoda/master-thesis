@@ -1,0 +1,28 @@
+# Semantic States v3 — SE(2) cell model, controller, and planner defaults
+se2:
+  L: 1.0
+  beta: 8.0
+  beta_excl: 14.0
+
+funnel:
+  v_max: 1.2
+  omega_max: 2.4
+  align_tol: 0.08
+  max_align_steps: 180
+  vortex_gain: 0.9
+  safety_margin: 0.12
+
+clf_cbf:
+  v_max: 1.2
+  omega_max: 2.4
+  align_tol: 0.08
+  max_align_steps: 180
+  safety_margin: 0.12
+  clf_rate: 1.6
+  cbf_rate: 3.0
+
+planner:
+  max_edge_steps: 320
+  max_attempts: 60
+  rot_cost: 1.0
+  trans_cost: 3.0

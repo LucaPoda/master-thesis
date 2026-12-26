@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Semantic States v3.1 — Pannello di Controllo Interattivo</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <div class="brand-title">Semantic States <span class="ver">v3.1</span></div>
+        <div class="brand-sub">IDRA Lab • ROS REP-103 • WebSocket Stream</div>
+      </div>
+    </div>
+
+    <nav class="main-tabs">
+      <button class="main-tab active" data-view="explore">🗺 Esplorazione &amp; Navigazione</button>
+      <button class="main-tab" data-view="sandbox">🔬 Laboratorio Movimenti Isolati</button>
+    </nav>
+
+    <div class="top-status">
+      <span id="ws-badge" class="pill pill-off">● Offline</span>
+    </div>
+  </header>
+
+  <!-- ==================== VIEW 1: ESPLORAZIONE & NAVIGAZIONE ==================== -->
+  <section id="view-explore" class="view active">
+    <div class="subbar">
+      <div class="mode-seg" id="exp-mode-seg" title="Alterna tra simulazione Live e Replay da log headless">
+        <button class="seg-btn active" data-expmode="live">● Live</button>
+        <button class="seg-btn" data-expmode="replay">⏪ Replay</button>
+      </div>
+
+      <div class="controls-group" id="live-controls-group">
+        <label class="ctrl-field" title="Simulatore fisico: Sim 2D veloce oppure Panda3D 3D">
+          <span>Backend</span>
+          <select id="cfg-backend">
+            <option value="2d">Sim 2D</option>
+            <option value="panda3d">Panda3D</option>
+          </select>
+        </label>
+        <label class="ctrl-field" title="Numero di oggetti/landmark nella stanza (2–10 in Sim 2D, 2–3 in Panda3D)">
+          <span>Oggetti</span>
+          <input type="number" id="cfg-nobj" min="2" max="10" value="2" class="num-input" />
+        </label>
+        <label class="ctrl-field" title="Disposizione oggetti: Default, Casuale o Cluster/Tasca con aree irraggiungibili">
+          <span>Layout</span>
+          <select id="cfg-layout">
+            <option value="default">Default</option>
+            <option value="random">Casuale</option>
+            <option value="touching_cluster">Cluster/Tasca</option>
+          </select>
+        </label>
+        <label class="ctrl-field" title="Seed deterministico per layout casuale o N≥4">
+          <span>Seed</span>
+          <input type="number" id="cfg-seed" min="0" max="999" value="0" class="num-input" style="width:44px" />
+        </label>
+        <label class="ctrl-field" title="Strategia di esplorazione iniziale per costruire il grafo degli stati">
+          <span>Explorer</span>
+          <select id="cfg-explorer">
+            <option value="nbv_set_cover">Topometric NBV Set-Cover (metric-free)</option>
+            <option value="unexplored_port">Unexplored-Port DFS (metric-free)</option>
+            <option value="orbit_port">Landmark-Orbit + Port (metric-free)</option>
+            <option value="active_frontier">ActiveFrontier (metric-free)</option>
+            <option value="sweep_probe">Sweep&amp;Probe (baseline)</option>
+            <option value="oracle_upper_bound">Oracle Upper Bound (GT)</option>
+          </select>
+        </label>
+        <label class="ctrl-field" title="Controllore usato nella fase di navigazione chiusa ('Naviga qui')">
+          <span>Controller</span>
+          <select id="cfg-controller">
+            <option value="clf_cbf">CLF-CBF-QP</option>
+            <option value="funnel">FaceTargetedFunnel</option>
+          </select>
+        </label>
+        <label class="ctrl-field" title="Modello cinematico del robot in navigazione chiusa">
+          <span>Cinematica</span>
+          <select id="cfg-kinematics">
+            <option value="holonomic">Holonomic</option>
+            <option value="diff_drive">Diff-Drive</option>
+          </select>
+        </label>
+        <label class="ctrl-check" title="Attiva raycasting 3D su AABB (efficace solo con Panda3D)">
+          <input type="checkbox" id="cfg-occ3d" />
+          <span>Occ. 3D</span>
+        </label>
+        <label class="ctrl-check" title="Salva la run (esplorazione + navigazioni) in log/v3_runs per il Replay">
+          <input type="checkbox" id="cfg-save-replay" />
+          <span>Salva Replay</span>
+        </label>
+      </div>
+
+      <div class="actions-group" id="live-actions-group">
+        <button id="btn-start" class="btn btn-primary" title="Avvia nuova esplorazione">▶ Avvia</button>
+        <button id="btn-pause" class="btn" disabled>⏸ Pausa</button>
+        <button id="btn-step1" class="btn" disabled title="Avanza di 1 step">+1</button>
+        <button id="btn-step10" class="btn" disabled title="Avanza di 10 step">+10</button>
+        <button id="btn-stop" class="btn btn-danger" disabled>⏹ Stop</button>
+        <label class="speed-field" title="Velocità simulazione">
+          <span>Vel.</span>
+          <input type="range" id="cfg-speed" min="0" max="6" step="1" value="3" />
+          <span id="speed-label" class="speed-val">6x</span>
+        </label>
+        <button id="btn-export" class="btn" title="Esporta mappa corrente come PNG">📷 PNG</button>
+      </div>
+
+      <div class="controls-group hidden" id="replay-controls-group" style="flex:1;flex-wrap:wrap">
+        <label class="ctrl-field" style="min-width:190px">
+          <span>Run salvata</span>
+          <select id="rp-run-select"></select>
+        </label>
+        <button id="rp-btn-refresh" class="btn btn-xs" title="Ricarica elenco run">↻</button>
+        <button id="rp-btn-rename" class="btn btn-xs" title="Rinomina label run (mantiene timestamp)">✎ Rinomina</button>
+        <label class="ctrl-field" style="min-width:160px">
+          <span>Sotto-Task</span>
+          <select id="rp-subtask-select"></select>
+        </label>
+        <div class="inline-ctrls" style="margin-left:auto">
+          <button id="rp-btn-reset" class="btn btn-xs" title="Torna allo stato iniziale del sotto-task">⏮</button>
+          <button id="rp-btn-back10" class="btn btn-xs">−10</button>
+          <button id="rp-btn-back1" class="btn btn-xs">−1</button>
+          <button id="rp-btn-play" class="btn btn-xs btn-primary">▶ Play</button>
+          <button id="rp-btn-fwd1" class="btn btn-xs">+1</button>
+          <button id="rp-btn-fwd10" class="btn btn-xs">+10</button>
+          <input type="range" id="rp-scrubber" min="0" max="0" step="1" value="0" style="width:140px" />
+          <span id="rp-frame-lbl" class="mono" style="font-size:10.5px;min-width:60px;text-align:right">0/0</span>
+        </div>
+      </div>
+    </div>
+
+    <main class="workspace">
+      <section class="panel map-panel">
+        <div class="panel-header">
+          <div class="panel-title">Mappa del Mondo (REP-103: +X destra, +Y alto, θ CCW)</div>
+          <div class="layer-toggles">
+            <label><input type="checkbox" id="lyr-graph" checked /> Grafo</label>
+            <label><input type="checkbox" id="lyr-traj" checked /> Traiettoria</label>
+            <label><input type="checkbox" id="lyr-fov" checked /> FOV</label>
+            <label><input type="checkbox" id="lyr-est" checked /> est_pos</label>
+            <label><input type="checkbox" id="lyr-frontiers" checked /> Frontiere</label>
+            <label title="Mostra tutti i muri analitici g_max, g_min, g_±, h_L, h_F"><input type="checkbox" id="lyr-walls" /> Muri (g,h)</label>
+            <label title="Mostra il campo gradiente ∇Φ (Centra / Apri Porta)"><input type="checkbox" id="lyr-grad" /> ∇Φ Grad.</label>
+            <button id="btn-reset-view" class="btn btn-xs" title="Centra la vista">⌖ Centra</button>
+          </div>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="world-canvas"></canvas>
+          <div id="map-tooltip" class="tooltip hidden"></div>
+          <div id="cursor-coords" class="coords-badge">x: 0.00 m, y: 0.00 m</div>
+          <div id="sim-status-banner" class="status-banner hidden"></div>
+
+          <div class="map-legend">
+            <span><i class="sw sw-vis"></i>Visibilità</span>
+            <span><i class="sw sw-rel"></i>Relazione R2–R3</span>
+            <span><i class="sw sw-fov"></i>Cono FOV</span>
+            <span><i class="sw sw-exp"></i>Esplorazione</span>
+            <span><i class="sw sw-nav"></i>Navigazione</span>
+            <span><i class="sw sw-est-x">✕</i>est_pos</span>
+            <span><i class="sw sw-col"></i>Collisione</span>
+            <span><i class="sw sw-cross"></i>Attraversamento</span>
+          </div>
+
+          <div id="slice-bar" class="slice-bar hidden">
+            <div class="slice-head">
+              <strong id="slice-node-label">Nodo —</strong>
+              <div class="slice-modes">
+                <button class="btn btn-xs" data-mode="slice">Sezione θ</button>
+                <button class="btn btn-xs" data-mode="s1_union">Unione S¹</button>
+                <button class="btn btn-xs active" data-mode="both">Entrambe</button>
+              </div>
+              <button id="btn-clear-sel" class="btn btn-xs" title="Deseleziona">✕</button>
+            </div>
+            <div class="slice-row">
+              <label for="theta-slider">θ:</label>
+              <input type="range" id="theta-slider" min="-180" max="180" step="2" value="0" />
+              <span id="theta-val" class="mono">0°</span>
+              <button id="btn-play-theta" class="btn btn-xs">▶ Ruota θ</button>
+              <span id="area-stats" class="mono area-stats">—</span>
+              <button id="btn-nav-here" class="btn btn-xs btn-nav">🎯 Naviga qui</button>
+            </div>
+          </div>
+
+          <div id="edge-bar" class="edge-bar hidden">
+            <strong id="edge-bar-label">Arco —</strong>
+            <span id="edge-bar-desc" class="edge-bar-desc"></span>
+            <div id="edge-stepper" class="edge-stepper hidden">
+              <button id="btn-cr-prev" class="btn btn-xs">◀</button>
+              <span id="cr-counter" class="mono">1/1</span>
+              <button id="btn-cr-next" class="btn btn-xs">▶</button>
+              <label class="tiny-check"><input type="checkbox" id="chk-all-rays" /> Tutti i raggi</label>
+            </div>
+            <button id="btn-grad-centre" class="btn btn-xs" title="Mostra gradiente Centra nella cella u">∇Φ Centra</button>
+            <button id="btn-grad-gate" class="btn btn-xs" title="Mostra gradiente Apri Porta F_uv">∇Φ Porta</button>
+            <button id="btn-clear-edge" class="btn btn-xs">✕</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="right-col">
+        <section class="panel graph-panel">
+          <div class="panel-header">
+            <div class="panel-title">Grafo degli Stati (Layout Palopoli)</div>
+            <div class="layer-toggles">
+              <label><input type="checkbox" id="lyr-gt-ghost" checked /> GT Ghost</label>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="graph-canvas"></canvas>
+            <div id="graph-hint" class="graph-hint">Passa su un nodo per la posa • Clicca nodo/arco per area/bordo</div>
+          </div>
+        </section>
+
+        <section class="panel info-panel">
+          <div class="metrics-strip">
+            <div class="metric"><span class="m-lbl">Nodi</span><span id="m-nodes" class="m-val">0/—</span></div>
+            <div class="metric"><span class="m-lbl">Vis</span><span id="m-vis" class="m-val">0/—</span></div>
+            <div class="metric"><span class="m-lbl">Rel</span><span id="m-rel" class="m-val">0/—</span></div>
+            <div class="metric"><span class="m-lbl">Edge F1</span><span id="m-f1" class="m-val">—</span></div>
+            <div class="metric"><span class="m-lbl">Cop. SE(2)</span><span id="m-wcov" class="m-val">—</span></div>
+            <div class="metric"><span class="m-lbl">Col.</span><span id="m-col" class="m-val">0</span></div>
+            <div class="metric"><span class="m-lbl">Step</span><span id="m-step" class="m-val">0</span></div>
+            <div class="metric"><span class="m-lbl">Pot. V</span><span id="m-pot" class="m-val">—</span></div>
+            <div class="metric"><span class="m-lbl">d_min</span><span id="m-clr" class="m-val">—</span></div>
+          </div>
+
+          <div class="tabs-bar">
+            <button class="tab-btn active" data-tab="reasoning">Ragionamento Live</button>
+            <button class="tab-btn" data-tab="inspector">Ispeziona</button>
+            <button class="tab-btn" data-tab="compare">Confronto Run (<span id="cmp-count">0</span>)</button>
+          </div>
+
+          <div id="tab-reasoning" class="tab-pane active">
+            <div class="active-thought">
+              <span id="phase-badge" class="phase-badge phase-idle">idle</span>
+              <span id="phase-text">Scegli un explorer e premi "Avvia" per osservare il ragionamento in tempo reale.</span>
+            </div>
+            <div class="pot-wrap"><canvas id="pot-chart"></canvas></div>
+            <div id="reasoning-log" class="reasoning-log"></div>
+          </div>
+
+          <div id="tab-inspector" class="tab-pane">
+            <div id="inspector-body" class="inspector-body">
+              <p class="muted">Seleziona un nodo (per visualizzare l'area spaziale occupata in SE(2)) o un arco (per evidenziare il muro/bordo sulla mappa).</p>
+            </div>
+          </div>
+
+          <div id="tab-compare" class="tab-pane">
+            <div class="compare-head">
+              <span class="muted">Ogni esplorazione completata viene registrata qui per confrontare gli algoritmi.</span>
+              <button id="btn-clear-cmp" class="btn btn-xs">Pulisci</button>
+            </div>
+            <div class="compare-wrap">
+              <table class="cmp-table">
+                <thead>
+                  <tr><th>Explorer</th><th>Env</th><th>Nodi</th><th>Archi</th><th>F1</th><th>Cop.</th><th>Step</th><th>Col.</th></tr>
+                </thead>
+                <tbody id="cmp-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </section>
+
+  <!-- ==================== VIEW 2: LABORATORIO MOVIMENTI ISOLATI ==================== -->
+  <section id="view-sandbox" class="view">
+    <div class="subbar">
+      <div class="controls-group">
+        <label class="ctrl-field">
+          <span>Backend</span>
+          <select id="sb-backend">
+            <option value="2d">Sim 2D</option>
+            <option value="panda3d">Panda3D</option>
+          </select>
+        </label>
+        <label class="ctrl-field">
+          <span>Oggetti</span>
+          <input type="number" id="sb-nobj" min="2" max="10" value="2" class="num-input" />
+        </label>
+        <label class="ctrl-field">
+          <span>Layout</span>
+          <select id="sb-layout">
+            <option value="default">Default</option>
+            <option value="random">Casuale</option>
+            <option value="touching_cluster">Cluster/Tasca</option>
+          </select>
+        </label>
+        <label class="ctrl-field">
+          <span>Seed</span>
+          <input type="number" id="sb-seed" min="0" max="999" value="0" class="num-input" style="width:44px" />
+        </label>
+        <label class="ctrl-check">
+          <input type="checkbox" id="sb-occ3d" />
+          <span>Occ. 3D</span>
+        </label>
+        <button id="sb-reset" class="btn btn-xs">↻ Reset</button>
+      </div>
+
+      <div class="mode-seg" id="sb-lock-seg">
+        <button class="seg-btn active" data-sbmode="lock_theta">🔒 Blocca Rotazione (θ fisso)</button>
+        <button class="seg-btn" data-sbmode="lock_pos">🔒 Blocca Posizione (x, y fisso)</button>
+      </div>
+
+      <div id="sb-motion-controls" class="actions-group">
+        <div id="sb-rot-ctrls" class="inline-ctrls">
+          <button class="btn btn-xs" id="sb-rot-m15">−15°</button>
+          <button class="btn btn-xs" id="sb-rot-m5">−5°</button>
+          <input type="range" id="sb-theta-slider" min="-180" max="180" step="1" value="0" style="width:96px" />
+          <span id="sb-theta-lbl" class="mono" style="min-width:34px;text-align:right">0°</span>
+          <button class="btn btn-xs" id="sb-rot-p5">+5°</button>
+          <button class="btn btn-xs" id="sb-rot-p15">+15°</button>
+          <button class="btn btn-xs btn-primary" id="sb-spin">▶ Giro 360°</button>
+        </div>
+        <div id="sb-trans-ctrls" class="inline-ctrls">
+          <button class="btn btn-xs" id="sb-tr-m05" title="Indietro 0.50m">↓−0.5</button>
+          <button class="btn btn-xs" id="sb-tr-m02" title="Indietro 0.20m">↓−0.2</button>
+          <button class="btn btn-xs" id="sb-tr-p02" title="Avanti 0.20m">↑+0.2</button>
+          <button class="btn btn-xs" id="sb-tr-p05" title="Avanti 0.50m">↑+0.5</button>
+        </div>
+      </div>
+    </div>
+
+    <main class="workspace">
+      <section class="panel map-panel">
+        <div class="panel-header">
+          <div class="panel-title" id="sb-map-title">Grafo Completo — Trascina (x,y), Shift+trascina o slider per θ, clicca una cella</div>
+          <div class="layer-toggles">
+            <label><input type="checkbox" id="sb-lyr-area" checked /> Partizione Stati</label>
+            <label><input type="checkbox" id="sb-lyr-beta" checked /> Bordi Appresi Φβ</label>
+            <label><input type="checkbox" id="sb-lyr-walls" checked /> Muri (g,h)</label>
+            <label><input type="checkbox" id="sb-lyr-grad" /> ∇Φ Gradiente</label>
+            <label><input type="checkbox" id="sb-lyr-fov" checked /> Cono FOV</label>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="sandbox-canvas"></canvas>
+          <div id="sb-flash" class="sb-flash hidden"></div>
+          <div id="sb-coords" class="coords-badge">x: 0.00 m, y: 0.00 m, θ: 0°</div>
+          <div class="sb-mini-legend">
+            <span><i class="sw" style="background:#1d4ed8"></i>Bordo cella Φ=0</span>
+            <span><i class="sw" style="border-top:2px dashed #7c3aed;background:transparent"></i>Appreso Φβ=0</span>
+            <span><i class="sw sw-fov"></i>Visibilità (g)</span>
+            <span><i class="sw sw-rel"></i>Relazione (h)</span>
+            <span><i class="sw sw-nav"></i>Stato dest. Φβ</span>
+          </div>
+          <div id="sb-grad-bar" class="sb-grad-bar">
+            <span class="muted" id="sb-grad-hint">Clicca 1 stato (mappa o grafo) per <b>∇Φ_u</b> • Clicca 2 stati per aprire la porta <b>u → v</b></span>
+            <div id="sb-grad-active" class="sb-grad-active hidden">
+              <span id="sb-grad-label" class="sb-grad-label"></span>
+              <span id="sb-grad-info" class="muted mono" style="font-size:10px"></span>
+              <div id="sb-trans-ctrls-bar" class="sb-trans-ctrls-bar hidden">
+                <button class="btn btn-xs" id="sb-btn-invert" title="Inverti verso transizione">⇄ Inverti</button>
+                <select id="sb-ctrl-select" class="sb-mini-select" title="Controller">
+                  <option value="clf_cbf">CLF-CBF-QP</option>
+                  <option value="funnel">Funnel</option>
+                </select>
+                <select id="sb-kin-select" class="sb-mini-select" title="Cinematica">
+                  <option value="holonomic">Holonomic</option>
+                  <option value="diff_drive">Diff-Drive</option>
+                </select>
+                <button class="btn btn-xs btn-nav" id="sb-btn-run-trans">▶ Avvia transizione</button>
+              </div>
+              <button class="btn btn-xs" id="sb-btn-clear-sel" title="Azzera selezione">✕</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="right-col">
+        <section class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Fibra S¹ @ (x, y) &amp; Grafo Completo (clicca nodi per gradiente/transizione)</div>
+          </div>
+          <div class="sb-dual-canvas">
+            <div class="canvas-wrap">
+              <canvas id="sb-fibre-canvas"></canvas>
+              <div id="sb-fibre-tip" class="sb-fibre-tip hidden"></div>
+            </div>
+            <div class="canvas-wrap" style="border-left:1px solid var(--border)"><canvas id="sb-graph-canvas"></canvas></div>
+          </div>
+        </section>
+
+        <section class="panel info-panel">
+          <div class="sb-state-card" id="sb-state-card">
+            <span class="muted">Apri questa scheda per avviare il laboratorio isolato.</span>
+          </div>
+          <div class="sb-bottom-split">
+            <div class="sb-col">
+              <div class="sb-subhdr">Prossimità ai muri (m)</div>
+              <div id="sb-prox-list" class="sb-list"></div>
+            </div>
+            <div class="sb-col" style="border-left:1px solid var(--border)">
+              <div class="sb-subhdr">Transizioni attivate</div>
+              <div id="sb-evt-list" class="sb-list"></div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </section>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

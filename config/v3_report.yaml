@@ -1,0 +1,35 @@
+# Semantic States v3 — Grouped Markdown Report configuration
+report_dir: docs/04_thesis_report/v3_baseline
+runs_dir: log/v3_runs
+dpi: 180
+
+groups:
+  concepts_and_geometry:
+    title: Fondamenti Concettuali, Geometria SE(2), Transizioni e Occlusioni 3D
+    source_type: analytical
+    suite_label: null
+
+  math_foundations:
+    title: Fondamenti Analitici SE(2) (Zero Cuspidi, Zero Branch-Cut, Esclusione Soft-Max)
+    source_type: analytical
+    suite_label: null
+
+  exploration_2d_comparison:
+    title: Confronto Esploratori 2D (Metric-Free vs Baseline)
+    source_type: suite
+    suite_label: bench_2d_explorers
+
+  navigation_controllers:
+    title: Controllo Cella e Navigazione (Funnel vs CLF-CBF-QP)
+    source_type: suite
+    suite_label: bench_nav_controllers
+
+  scalability_multiobj:
+    title: Scalabilità Multi-Oggetto e Copertura Pesata SE(2)
+    source_type: suite
+    suite_label: bench_scalability
+
+  panda3d_and_occlusion:
+    title: Validazione Panda3D e Diagnostico Occlusioni 3D
+    source_type: suite
+    suite_label: bench_panda3d

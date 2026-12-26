@@ -1,0 +1,81 @@
+# Semantic States v3 — Headless CLI & multi-seed benchmark suites
+runs_dir: log/v3_runs
+
+defaults:
+  explorer: active_frontier
+  controller: clf_cbf
+  kinematics: holonomic
+  nav_mode: chained
+  nav_k: 4
+  attempts: 1
+  seeds: [0]
+
+explorers:
+  - active_frontier
+  - sweep_probe
+  - orbit_port
+  - unexplored_port
+  - nbv_set_cover
+  - oracle_upper_bound
+
+suites:
+  2d_explorers:
+    description: Confronto multi-seed tra esploratori metric-free e baseline/oracle su 2 e 3 oggetti
+    label: bench_2d_explorers
+    backend: 2d
+    n_objects_list: [2, 3]
+    layout: default
+    seeds: [0]
+    attempts: 1
+    explorers: [sweep_probe, active_frontier, orbit_port, unexplored_port, nbv_set_cover]
+    controller: clf_cbf
+    kinematics: holonomic
+    nav_mode: chained
+    nav_k: 4
+
+  navigation_controllers:
+    description: Confronto FaceTargetedFunnel vs CLFCBFCellController (olonomo e differential-drive)
+    label: bench_nav_controllers
+    backend: 2d
+    n_objects_list: [2]
+    layout: default
+    seeds: [0]
+    attempts: 1
+    explorer: active_frontier
+    configs:
+      - {controller: funnel, kinematics: holonomic}
+      - {controller: clf_cbf, kinematics: holonomic}
+      - {controller: clf_cbf, kinematics: diff_drive}
+    nav_mode: chained
+    nav_k: 6
+
+  scalability_multiobj:
+    description: Scalabilità TopometricNBV su 2, 3, 4, 5 e 10 oggetti (GT esatto + copertura pesata SE(2))
+    label: bench_scalability
+    backend: 2d
+    explorer: nbv_set_cover
+    controller: clf_cbf
+    kinematics: holonomic
+    nav_mode: chained
+    nav_k: 3
+    cases:
+      - {n_objects: 2, layout: default, seeds: [0]}
+      - {n_objects: 3, layout: default, seeds: [0]}
+      - {n_objects: 4, layout: touching_cluster, seeds: [0]}
+      - {n_objects: 5, layout: default, seeds: [0]}
+      - {n_objects: 10, layout: default, seeds: [0]}
+
+  panda3d_suite:
+    description: Validazione E2E Panda3D 2/3 oggetti (parità GT e diagnostico occlusioni 3D)
+    label: bench_panda3d
+    backend: panda3d
+    explorer: active_frontier
+    controller: clf_cbf
+    seeds: [0]
+    nav_mode: chained
+    nav_k: 3
+    cases:
+      - {n_objects: 2, kinematics: holonomic, occlusion_3d: false}
+      - {n_objects: 2, kinematics: diff_drive, occlusion_3d: false}
+      - {n_objects: 2, kinematics: holonomic, occlusion_3d: true}
+      - {n_objects: 3, kinematics: holonomic, occlusion_3d: false}
