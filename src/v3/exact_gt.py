@@ -459,20 +459,27 @@ def _eval_fibre(
     sc: ConeSensorConfig,
     pair_list: list[tuple[int, int]],
     pair_index: dict[tuple[int, int], int],
+    max_visible_objects: Optional[int] = None,
 ) -> list[tuple[float, float, int, Optional[tuple[tuple[int, int], tuple[int, int]]]]]:
     n = len(obj_xy)
     in_r: list[int] = []
     bearings: dict[int, float] = {}
+    dist2: dict[int, float] = {}
     for i, (px, py) in enumerate(obj_xy):
         dx = px - qx
         dy = py - qy
-        rho = math.hypot(dx, dy)
+        d2 = dx * dx + dy * dy
+        rho = math.sqrt(d2)
         if sc.r_min <= rho <= sc.r_max:
             in_r.append(i)
             bearings[i] = math.atan2(dy, dx)
+            dist2[i] = d2
 
     if not in_r:
         return [(0.0, _TWO_PI, 0, None)]
+
+    k_max = max_visible_objects if (max_visible_objects is not None and max_visible_objects > 0) else None
+    rank_order = sorted(in_r, key=lambda i: (dist2[i], i)) if k_max is not None else in_r
 
     # Precompute relation bitmask contributions for pairs of in-range objects
     rel_bit_map: dict[tuple[int, int], int] = {}
@@ -480,12 +487,12 @@ def _eval_fibre(
         for u_idx in range(len(in_r)):
             ia = in_r[u_idx]
             pax, pay = obj_xy[ia]
-            da2 = (qx - pax) ** 2 + (qy - pay) ** 2
+            da2 = dist2[ia]
             for v_idx in range(u_idx + 1, len(in_r)):
                 ib = in_r[v_idx]
                 pbx, pby = obj_xy[ib]
                 cross = (pbx - pax) * (qy - pay) - (pby - pay) * (qx - pax)
-                db2 = (qx - pbx) ** 2 + (qy - pby) ** 2
+                db2 = dist2[ib]
                 p_idx = pair_index[(ia, ib)]
                 bs = n + 2 * p_idx
                 bits = 0
@@ -495,13 +502,21 @@ def _eval_fibre(
                     bits |= 1 << (bs + 1)
                 rel_bit_map[(ia, ib)] = bits
 
+    def _encode_active(act: set[int]) -> int:
+        chosen = [i for i in rank_order if i in act][:k_max] if (k_max is not None and len(act) > k_max) else sorted(act)
+        c_val = 0
+        for ii in chosen:
+            c_val |= 1 << ii
+        for uu in range(len(chosen)):
+            ia_c = chosen[uu]
+            for vv in range(uu + 1, len(chosen)):
+                ib_c = chosen[vv]
+                pair_c = (ia_c, ib_c) if ia_c < ib_c else (ib_c, ia_c)
+                c_val |= rel_bit_map[pair_c]
+        return c_val
+
     if sc.alpha >= math.pi - 1e-6:
-        code = 0
-        for i in in_r:
-            code |= 1 << i
-        for bits in rel_bit_map.values():
-            code |= bits
-        return [(0.0, _TWO_PI, code, None)]
+        return [(0.0, _TWO_PI, _encode_active(set(in_r)), None)]
 
     events: list[tuple[float, int, int]] = []
     for i in in_r:
@@ -571,7 +586,8 @@ def _eval_fibre(
                     code &= ~rel_bit_map[pair]
         span = (ang1 - ang0) if (k + 1 < m) else (ang1 + _TWO_PI - ang0)
         if span >= 1e-12:
-            intervals.append((ang0, ang0 + span, code, ((obj0, sgn0), (obj1, sgn1))))
+            emit_code = _encode_active(active) if (k_max is not None and len(active) > k_max) else code
+            intervals.append((ang0, ang0 + span, emit_code, ((obj0, sgn0), (obj1, sgn1))))
     return intervals
 
 
@@ -589,6 +605,7 @@ def _build_exact_core(
     square_box_clearance: bool = False,
     tighten_bounds: bool = True,
     collect_plan: bool = False,
+    max_visible_objects: Optional[int] = None,
 ) -> tuple["GTStateGraph", Optional[ArrangementPlan]]:
     """Compute the mathematically exact Reachable Free-Space GT State Graph (and optional plan)."""
     from v3.gt_graph import GTStateGraph
@@ -1272,7 +1289,7 @@ def _build_exact_core(
         return v
 
     for fid in range(n_faces):
-        fib = _eval_fibre(face_pt[fid][0], face_pt[fid][1], obj_xy, sensor_config, pair_list, pair_index)
+        fib = _eval_fibre(face_pt[fid][0], face_pt[fid][1], obj_xy, sensor_config, pair_list, pair_index, max_visible_objects=max_visible_objects)
         for _, _, code, _ in fib:
             theo_codes.add(code)
         if fid in reach_faces:
@@ -1372,8 +1389,8 @@ def _build_exact_core(
                 t2 = t
         d1 = min(1e-6, 0.25 * (t1 if t1 < 1e17 else 1e-4))
         d2 = min(1e-6, 0.25 * (t2 if t2 < 1e17 else 1e-4))
-        fib1 = _eval_fibre(mx + d1 * nx, my + d1 * ny, obj_xy, sensor_config, pair_list, pair_index)
-        fib2 = _eval_fibre(mx - d2 * nx, my - d2 * ny, obj_xy, sensor_config, pair_list, pair_index)
+        fib1 = _eval_fibre(mx + d1 * nx, my + d1 * ny, obj_xy, sensor_config, pair_list, pair_index, max_visible_objects=max_visible_objects)
+        fib2 = _eval_fibre(mx - d2 * nx, my - d2 * ny, obj_xy, sensor_config, pair_list, pair_index, max_visible_objects=max_visible_objects)
         for a0, a1, c1_code, s1 in fib1:
             id1 = _lookup_cell(f1, s1, c1_code, a0, a1)
             if id1 is None:
@@ -1394,7 +1411,7 @@ def _build_exact_core(
                     if collect_plan and ov_w > 1e-3:
                         zu = _get_decoded(c1_code)
                         zv = _get_decoded(c2_code)
-                        ded_p = deduce_walls(zu, zv, "trans", sign=0)
+                        ded_p = deduce_walls(zu, zv, "trans", sign=0, max_visible_objects=max_visible_objects)
                         if len(ded_p.walls) == 1:
                             ek = frozenset((zu.canonical_key(), zv.canonical_key()))
                             score = elen * ov_w
@@ -1451,7 +1468,7 @@ def _build_exact_core(
                 seen_e.add(ek)
                 zu = graph.view_of(u)
                 zv = graph.view_of(v)
-                ded = deduce_walls(zu, zv, kind, sign=0)
+                ded = deduce_walls(zu, zv, kind, sign=0, max_visible_objects=max_visible_objects)
                 if len(ded.walls) != 1:
                     continue
                 w = ded.walls[0]
@@ -1509,6 +1526,7 @@ def build_exact_gt_graph(
     robot_radius: float = 0.0,
     square_box_clearance: bool = False,
     tighten_bounds: bool = True,
+    max_visible_objects: Optional[int] = None,
 ) -> "GTStateGraph":
     """Compute the mathematically exact Reachable Free-Space GT State Graph."""
     gt, _plan = _build_exact_core(
@@ -1521,6 +1539,7 @@ def build_exact_gt_graph(
         square_box_clearance=square_box_clearance,
         tighten_bounds=tighten_bounds,
         collect_plan=False,
+        max_visible_objects=max_visible_objects,
     )
     return gt
 
@@ -1534,6 +1553,7 @@ def build_exact_arrangement_plan(
     robot_radius: float = 0.0,
     square_box_clearance: bool = False,
     tighten_bounds: bool = True,
+    max_visible_objects: Optional[int] = None,
 ) -> ArrangementPlan:
     """Compute the exact arrangement graph together with face stations and edge crossings."""
     _gt, plan = _build_exact_core(
@@ -1546,6 +1566,7 @@ def build_exact_arrangement_plan(
         square_box_clearance=square_box_clearance,
         tighten_bounds=tighten_bounds,
         collect_plan=True,
+        max_visible_objects=max_visible_objects,
     )
     if plan is None:
         raise RuntimeError("Exact arrangement builder did not produce a plan.")

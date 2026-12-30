@@ -1,0 +1,86 @@
+\section{The \emph{Semantic States} Model: Base, Fiber, and Invariances}
+\label{sec:semantic_states}
+
+Before asking how to infer unvisited states, we need a clear geometric picture of what a \emph{semantic state} actually is. This section introduces the model intuitively first and then precisely in the notation of the project baseline.
+
+\subsection{Environment, Pose Space, and Truncated Sensor Cone}
+\label{subsec:cone}
+
+\adaptbadge{} In the base formulation, the world contains $n$ distinct point-like landmarks $P = \{p_1, \dots, p_n\} \subset \R^2$ lying on the floor (in Phase~1 all objects are distinct and well separated in the horizontal plane to avoid singular zero-distance pairs such as an object resting directly on top of a table). Following the ROS REP-103 convention ($+X$ forward, $+Y$ left, yaw $\theta$ counter-clockwise), a robot pose is an element of the planar rigid-motion group:
+\begin{equation}
+  x = (q, \theta) \in \SE = \R^2 \times S^1,
+\end{equation}
+where $q = (x_q, y_q) \in \R^2$ is the robot's \emph{base} position on the floor and $\theta \in S^1$ is the camera's \emph{fiber} orientation.
+
+Think of this product structure intuitively as standing on a tiled floor while holding a directional flashlight. Where you place your feet ($q$) determines how the objects are ordered relative to one another; where you aim the flashlight ($\theta$) determines only which subset of objects is currently illuminated.
+
+The camera field of view is modeled as a \emph{truncated cone} in the robot-attached frame:
+\begin{equation}
+  S = \bigl\{(\rho\cos\varphi,\; \rho\sin\varphi) : r_{\min} \le \rho \le r_{\max},\; |\varphi| \le \alpha\bigr\},
+\end{equation}
+with baseline parameters $r_{\min} = 1.0\,\mathrm{m}$, $r_{\max} = 4.2\,\mathrm{m}$, and half-aperture $\alpha = 45^\circ$ (total FOV $2\alpha = 90^\circ$). In world coordinates, landmark $p_i$ is visible ($i \in \cV(x)$) if and only if $p_i \in q + R(\theta)S$. As shown in Figure~\ref{fig:cone_and_relations}(a), objects can fail detection for three distinct geometric reasons: too close ($\rho < r_{\min}$), too far ($\rho > r_{\max}$), or outside the angular wedge ($|\varphi| > \alpha$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig01_sensor_cone_and_relations}
+  \caption{(a) Truncated visibility cone $S$ in the robot's ROS REP-103 frame ($r_{\min}=1.0\,\mathrm{m}$, $r_{\max}=4.2\,\mathrm{m}$, $\alpha=45^\circ$): visible landmarks fall inside the shaded wedge, whereas objects $I$, $G$, and $H$ are rejected. (b) For a single landmark pair $(A, B)$ in the \texttt{2obj} scenario ($A=(-0.9,0.3)$, $B=(0.9,0.9)$), the extended line $h_{AB}^L=0$ (solid navy) and perpendicular bisector $h_{AB}^F=0$ (dashed teal) split $\R^2$ into four relational quadrants.}
+  \label{fig:cone_and_relations}
+\end{figure}
+
+\subsection{Qualitative Egocentric Observations and Viewpoint Invariances}
+\label{subsec:relations}
+
+At pose $x$, the robot receives a purely qualitative, egocentric observation
+\begin{equation}
+  z(x) = \bigl(\cV(x),\, \cR(x)\bigr) \equiv \bigl(\cV(x),\, \pi,\, \kappa\bigr),
+\end{equation}
+where $\cV(x) \subseteq \{1, \dots, n\}$ is the visible subset and $\cR(x)$ encodes two strict total orders on $\cV(x)$:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Lateral bearing order (\texttt{left\_of}, permutation $\pi$):} $a$ appears to the left of $b$ in the image ($a <_L b$) when its bearing angle is strictly greater than that of $b$. Using the 2D cross product $u \times v = u_x v_y - u_y v_x$, this equals the sign function
+  \begin{equation}
+    \sigma_{ab}(q) = \sgn\bigl((p_b - p_a) \times (q - p_a)\bigr) \in \{-1, 0, +1\}, \qquad a <_L b \iff \sigma_{ab}(q) = -1.
+    \label{eq:sigma_def}
+  \end{equation}
+  \item \textbf{Depth order (\texttt{in\_front\_of}, permutation $\kappa$):} $a$ is closer to the camera than $b$ ($a <_F b$) when its Euclidean distance to $q$ is strictly smaller:
+  \begin{equation}
+    \tau_{ab}(q) = \sgn\bigl(\|q - p_b\|^2 - \|q - p_a\|^2\bigr) \in \{-1, 0, +1\}, \qquad a <_F b \iff \tau_{ab}(q) = +1.
+    \label{eq:tau_def}
+  \end{equation}
+\end{enumerate}
+
+The single most important structural property of Equations~\eqref{eq:sigma_def}--\eqref{eq:tau_def} is that \textbf{$\sigma_{ab}$ and $\tau_{ab}$ depend exclusively on the base position $q$, never on the heading $\theta$.} (Allocentric viewpoint-invariant relations such as \texttt{on-top} or \texttt{inside} generate no spatial walls for navigation and are excluded from the core kinematic model.) As illustrated in Figure~\ref{fig:cone_and_relations}(b), the zero-sets of $\sigma_{AB}$ and $\tau_{AB}$ are simply two orthogonal straight lines: the line passing through $p_A$ and $p_B$ (switching \texttt{left\_of}) and the perpendicular bisector of segment $p_A p_B$ (switching \texttt{in\_front\_of}).
+
+This geometry immediately yields three fundamental viewpoint-invariance rules:
+\begin{description}[leftmargin=2.2em,style=nextline]
+  \item[R1 (In-place rotation along the $S^1$ fiber):] Objects enter or leave the truncated cone, changing $\cV(x)$, but the pairwise relations $(\sigma_{ab}, \tau_{ab})$ among all objects that remain visible \emph{never change}.
+  \item[R2 (Crossing the line $p_a p_b$, translation only):] While $\{a,b\} \subseteq \cV$, crossing the extended line $h_{ab}^L = 0$ flips \emph{only} $\sigma_{ab}$ (\texttt{left\_of(a,b)}).
+  \item[R3 (Crossing the perpendicular bisector of $p_a p_b$, translation only):] While $\{a,b\} \subseteq \cV$, crossing the bisector $h_{ab}^F = 0$ flips \emph{only} $\tau_{ab}$ (\texttt{in\_front\_of(a,b)}).
+\end{description}
+
+\subsection{Semantic States, Twisted $\SE$ Slices, and the $S^1$ Fiber}
+\label{subsec:slices_fiber}
+
+Two poses $x, x' \in \SE$ are equivalent ($x \sim x'$) if $z(x) = z(x')$. A \textbf{semantic state} $[x] \subset \SE$ is a \emph{connected component} of an equivalence class. Disconnected components sharing the same observation $z$ represent distinct topological nodes (\emph{perceptual aliasing}), which motivates decoupling the graph's topological identifier (\texttt{NodeID}) from its observation signature (\texttt{View}). Under idealized exact mapping assumptions---\textbf{E1} (no missed or hallucinated detections), \textbf{E2} (event-triggered motion stopping at one wall at a time), and \textbf{E3} (each equivalence class forms a single connected region)---the state graph mirrors the exact adjacency complex of 3D semi-algebraic cells in $\SE$.
+
+Because visualizing a 3D cell complex in $\SE = \R^2 \times S^1$ directly is difficult, two complementary 2D cross-sections illuminate its structure:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Constant-heading slices (Figure~\ref{fig:se2_twist}):} Fixing $\theta$ reveals the exact planar partition of $(x,y)$ into semantic states. Comparing $\theta_1 = 30^\circ$ with $\theta_2 = 110^\circ$ shows that states rotate and deform non-trivially across heading: a semantic state is a \emph{twisted} volume in $\SE$, not a simple Cartesian product of a floor polygon and an angle interval.
+  \item \textbf{Fixed-position $S^1$ fiber wheel (Figure~\ref{fig:fiber_wheel}):} Fixing the robot's feet at $q^*$ and rotating $360^\circ$ reveals a circular wheel partitioned into visibility arcs (black \texttt{R1} edges). Each landmark within $[r_{\min}, r_{\max}]$ spans an angular arc of exact width $2\alpha = 90^\circ$ centered on its bearing $\varphi_i(q^*)$.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig02_se2_slice_and_twist}
+  \caption{Exact vectorized cross-sections of the \texttt{2obj} semantic-state complex at two fixed camera headings ($\theta_1 = 30^\circ$ and $\theta_2 = 110^\circ$, $r_{\min}=1.0\,\mathrm{m}$, $r_{\max}=4.2\,\mathrm{m}$, $\alpha=45^\circ$). The same $7$ semantic states rotate and twist between slices while relational lines ($h_{AB}^L$, $h_{AB}^F$) remain completely fixed in the plane.}
+  \label{fig:se2_twist}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.58\textwidth]{fig03_fiber_s1_wheel}
+  \caption{Exact $S^1$ visibility fiber above fixed position $q^* = (0.0, -1.6)\,\mathrm{m}$ in the \texttt{2obj} scenario. Each object in range occupies an arc of exact width $2\alpha = 90^\circ$; by rule \textbf{R1}, all four states visited during a full $360^\circ$ rotation share the exact same planar relational signature $(\sigma_{AB}, \tau_{AB})$.}
+  \label{fig:fiber_wheel}
+\end{figure}
+
+\paragraph{Operational consequence: Sweep Lifting.}
+A crucial insight for everything that follows is that a $360^\circ$ in-place rotation (\emph{Sweep}) turns a narrow-FOV camera into a virtual panoramic sensor at location $q^*$. Even when a cone cannot frame all objects simultaneously, grouping observations connected purely by \textbf{R1} rotation edges merges their partial pairwise orders into a single \emph{partial base signature} $\tilde{\omega}_r = (\tilde{\sigma}_r, \tilde{\tau}_r)$ anchored at $q_r$. This simple lifting operation bridges the 3D $\SE$ sensor back to the planar combinatorial geometry studied in Section~\ref{sec:qsr_geometry}.

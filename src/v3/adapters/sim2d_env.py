@@ -5,12 +5,17 @@ from __future__ import annotations
 import math
 from typing import Mapping, Optional, Sequence
 
+import numpy as np
+
+from v3.config import RangeSensorCfg
 from v3.ports import Obstacle, OccluderAABB3D
+from v3.range_sensor import raycast_2d_scan
 from v3.se2_cells import obstacle_signed_distance, room_bound_signed_distances
 from v3.types import (
     ConeSensorConfig,
     KinematicsMode,
     Pose2D,
+    RangeScan,
     RoomBounds,
     VelocityCmd,
     wrap_angle,
@@ -132,3 +137,57 @@ class Sim2DEnv:
 
     def get_camera_z(self) -> float:
         return 1.0
+
+    # ------------------------------------------------------------------ LocalRangeSensor factory
+
+    def make_range_sensor(
+        self,
+        cfg: Optional[RangeSensorCfg] = None,
+        seed: int = 0,
+    ) -> "Sim2DRangeSensor":
+        """Create a body-frame 2D rangefinder adapter for this environment."""
+        return Sim2DRangeSensor(self, cfg=cfg, seed=seed)
+
+
+class Sim2DRangeSensor:
+    """Body-frame LocalRangeSensor adapter wrapping Sim2DEnv (exposes zero global coords)."""
+
+    def __init__(
+        self,
+        env: Sim2DEnv,
+        cfg: Optional[RangeSensorCfg] = None,
+        seed: int = 0,
+    ) -> None:
+        self._env = env
+        self._cfg = cfg if cfg is not None else RangeSensorCfg()
+        self._rng = np.random.default_rng(int(seed)) if self._cfg.noise_std > 0.0 else None
+        self._cached_pose_key: Optional[tuple[float, float, float]] = None
+        self._cached_scan: Optional[RangeScan] = None
+
+    @property
+    def max_range(self) -> float:
+        return float(self._cfg.max_range)
+
+    def scan(self) -> RangeScan:
+        pose = self._env.get_pose()
+        if self._rng is None:
+            key = (float(pose.x), float(pose.y), float(pose.theta))
+            if key == self._cached_pose_key and self._cached_scan is not None:
+                return self._cached_scan
+            res = raycast_2d_scan(
+                pose=pose,
+                obstacles=self._env.get_obstacles(),
+                room_bounds=self._env.get_room_bounds(),
+                cfg=self._cfg,
+                rng=None,
+            )
+            self._cached_pose_key = key
+            self._cached_scan = res
+            return res
+        return raycast_2d_scan(
+            pose=pose,
+            obstacles=self._env.get_obstacles(),
+            room_bounds=self._env.get_room_bounds(),
+            cfg=self._cfg,
+            rng=self._rng,
+        )

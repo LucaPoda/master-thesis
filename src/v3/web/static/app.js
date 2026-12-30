@@ -6,6 +6,8 @@ import {
   applyPaletteConfig,
   loadUiConfig,
 } from "./js/config_palette.js";
+import { createChartsModal } from "./js/charts_modal.js";
+import { createBatchModal } from "./js/batch_modal.js";
 
 (() => {
   "use strict";
@@ -65,12 +67,23 @@ import {
     potential: null,
     minClearance: null,
     phase: "idle",
+    poseSource: "odom",
+    geometrySource: "egocentric_image",
+    odomProfile: "zero",
+    odomPose: null,
+    odomTrajectory: [],
+    driftM: null,
+    driftRad: null,
+    maxDriftM: null,
+    semanticWallErrM: null,
+    empiricalWalls: {},
+    rangeScan: null,
+    visualObs: null,
     graph: { nodes: [], edges: [] },
     nodeMeta: {},
     edgeCrossings: {},
     trajectory: [],
     reasoningLog: [],
-    estPos: {},
     frontierCandidates: [],
     plannedPath: [],
     gtComparison: null,
@@ -143,30 +156,33 @@ import {
     backend: $("cfg-backend"), nobj: $("cfg-nobj"), layout: $("cfg-layout"), seed: $("cfg-seed"),
     explorer: $("cfg-explorer"),
     controller: $("cfg-controller"), kinematics: $("cfg-kinematics"), occ3d: $("cfg-occ3d"),
-    saveReplay: $("cfg-save-replay"),
+    poseSource: $("cfg-pose-source"), geomSource: $("cfg-geom-source"), kMax: $("cfg-k-max"),
+    noiseProfile: $("cfg-noise-profile"), filterMode: $("cfg-filter-mode"),
     speed: $("cfg-speed"), speedLabel: $("speed-label"),
     btnStart: $("btn-start"), btnPause: $("btn-pause"), btnStep1: $("btn-step1"),
     btnStep10: $("btn-step10"), btnStop: $("btn-stop"), btnExport: $("btn-export"),
     btnResetView: $("btn-reset-view"), wsBadge: $("ws-badge"),
+    btnOpenCharts: $("btn-open-charts"), btnOpenBatch: $("btn-open-batch"), btnLoadTab2: $("btn-load-tab2"),
+    stagingBar: $("staging-bar"), stagingSuffix: $("staging-suffix"),
+    btnSaveStaged: $("btn-save-staged"), btnDiscardStaged: $("btn-discard-staged"),
     tooltip: $("map-tooltip"), coords: $("cursor-coords"), banner: $("sim-status-banner"),
-    sliceBar: $("slice-bar"), sliceLabel: $("slice-node-label"), thetaSlider: $("theta-slider"),
-    thetaVal: $("theta-val"), btnPlayTheta: $("btn-play-theta"), areaStats: $("area-stats"),
-    btnNavHere: $("btn-nav-here"), btnClearSel: $("btn-clear-sel"),
-    edgeBar: $("edge-bar"), edgeBarLabel: $("edge-bar-label"), edgeBarDesc: $("edge-bar-desc"),
-    edgeStepper: $("edge-stepper"), btnCrPrev: $("btn-cr-prev"), btnCrNext: $("btn-cr-next"),
-    crCounter: $("cr-counter"), chkAllRays: $("chk-all-rays"),
-    btnGradCentre: $("btn-grad-centre"), btnGradGate: $("btn-grad-gate"),
-    btnClearEdge: $("btn-clear-edge"),
+    nodeActionPill: $("node-action-pill"), napLabel: $("nap-label"), napDesc: $("nap-desc"),
+    napBtnNav: $("nap-btn-nav"), napBtnTab2: $("nap-btn-tab2"), napBtnClose: $("nap-btn-close"),
     phaseBadge: $("phase-badge"), phaseText: $("phase-text"), logBox: $("reasoning-log"),
     potChart: $("pot-chart"),
     inspBody: $("inspector-body"), cmpTbody: $("cmp-tbody"), cmpCount: $("cmp-count"),
     btnClearCmp: $("btn-clear-cmp"),
     mNodes: $("m-nodes"), mVis: $("m-vis"), mRel: $("m-rel"), mF1: $("m-f1"), mWcov: $("m-wcov"),
     mCol: $("m-col"), mStep: $("m-step"), mPot: $("m-pot"), mClr: $("m-clr"),
-    lyrGraph: $("lyr-graph"), lyrTraj: $("lyr-traj"), lyrFov: $("lyr-fov"),
-    lyrEst: $("lyr-est"), lyrFrontiers: $("lyr-frontiers"), lyrWalls: $("lyr-walls"),
-    lyrGrad: $("lyr-grad"), lyrGtGhost: $("lyr-gt-ghost"),
+    mWallErr: $("m-wall-err"),
+    lyrGraph: $("lyr-graph"), lyrTraj: $("lyr-traj"), lyrFov: $("lyr-fov"), lyrCamera: $("lyr-camera"),
+    lyrEmpWalls: $("lyr-emp-walls"), lyrLidar: $("lyr-lidar"),
+    lyrFrontiers: $("lyr-frontiers"), lyrWalls: $("lyr-walls"),
+    lyrGrad: $("lyr-grad"), lyrGtGhost: $("lyr-gt-ghost"), lyrFpHighlight: $("lyr-fp-highlight"), graphFpBadge: $("graph-fp-badge"),
     // Sandbox
+    sbSourceSeg: $("sb-source-seg"), sbProcControls: $("sb-proc-controls"), sbReplayControls: $("sb-replay-controls"),
+    sbReplaySelect: $("sb-replay-select"), sbReplayRefresh: $("sb-replay-refresh"), sbReplayLoad: $("sb-replay-load"),
+    sbSourceBadge: $("sb-source-badge"), sbCompareGtWrap: $("sb-compare-gt-wrap"), sbCompareGt: $("sb-compare-gt"),
     sbBackend: $("sb-backend"), sbNobj: $("sb-nobj"), sbLayout: $("sb-layout"), sbSeed: $("sb-seed"),
     sbOcc3d: $("sb-occ3d"),
     sbReset: $("sb-reset"), sbRotCtrls: $("sb-rot-ctrls"), sbTransCtrls: $("sb-trans-ctrls"),
@@ -184,7 +200,7 @@ import {
     liveControlsGroup: $("live-controls-group"), liveActionsGroup: $("live-actions-group"),
     replayControlsGroup: $("replay-controls-group"),
     rpRunSelect: $("rp-run-select"), rpBtnRefresh: $("rp-btn-refresh"),
-    rpBtnRename: $("rp-btn-rename"), rpSubtaskSelect: $("rp-subtask-select"),
+    rpBtnRename: $("rp-btn-rename"), rpBtnDelete: $("rp-btn-delete"), rpSubtaskSelect: $("rp-subtask-select"),
     rpBtnReset: $("rp-btn-reset"), rpBtnBack10: $("rp-btn-back10"), rpBtnBack1: $("rp-btn-back1"),
     rpBtnPlay: $("rp-btn-play"), rpBtnFwd1: $("rp-btn-fwd1"), rpBtnFwd10: $("rp-btn-fwd10"),
     rpScrubber: $("rp-scrubber"), rpFrameLbl: $("rp-frame-lbl"),
@@ -275,6 +291,14 @@ import {
   function setTab(name) {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+  }
+  async function apiFetch(url, opts = {}) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || res.statusText || "Errore richiesta");
+    }
+    return res.json();
   }
   async function apiPost(path, body) {
     const res = await fetch(path, {
@@ -824,7 +848,14 @@ import {
     el.btnStep1.disabled = !running;
     el.btnStep10.disabled = !running;
     el.btnStop.disabled = !running;
-    el.btnNavHere.disabled = state.selectedNode === null || running;
+    if (el.napBtnNav) el.napBtnNav.disabled = state.selectedNode === null || running || state.exploreMode !== "live";
+    if (el.stagingBar) {
+      const showStg = Boolean(state.hasUnsavedStaging && !running && state.exploreMode === "live");
+      el.stagingBar.classList.toggle("hidden", !showStg);
+      if (el.btnSaveStaged && el.stagingSuffix) {
+        el.btnSaveStaged.disabled = !el.stagingSuffix.value.trim();
+      }
+    }
     if (running) {
       el.banner.classList.remove("hidden");
       el.banner.textContent = state.paused
@@ -886,6 +917,32 @@ import {
     el.mStep.textContent = String(state.step);
     el.mPot.textContent = state.potential === null ? "—" : fmt(state.potential, 2);
     el.mClr.textContent = state.minClearance === null ? "—" : `${fmt(state.minClearance, 2)}m`;
+    if (el.mDrift) {
+      if (state.driftM === null || state.driftM === undefined) {
+        el.mDrift.textContent = "—"; el.mDrift.style.color = ""; el.mDrift.title = "Modalità Oracle (deriva assente)";
+      } else {
+        el.mDrift.textContent = `${fmt(state.driftM, 2)}m`;
+        el.mDrift.style.color = state.driftM < 0.15 ? "#166534" : state.driftM < 0.45 ? "#b45309" : PALETTE.red;
+        el.mDrift.title = `Deriva istantanea: ${fmt(state.driftM, 3)} m (${state.driftRad !== null ? fmt(radToDeg(state.driftRad), 1) + "°" : "—"}) • Max: ${fmt(state.maxDriftM, 3)} m`;
+      }
+    }
+    if (el.mWallErr) {
+      if (state.semanticWallErrM === null || state.semanticWallErrM === undefined) {
+        el.mWallErr.textContent = "—"; el.mWallErr.style.color = ""; el.mWallErr.title = "Nessun crossing di muro registrato";
+      } else {
+        el.mWallErr.textContent = `${fmt(state.semanticWallErrM, 3)}m`;
+        el.mWallErr.style.color = state.semanticWallErrM < 0.12 ? "#166534" : state.semanticWallErrM < 0.30 ? "#b45309" : PALETTE.red;
+        el.mWallErr.title = `Errore semantico medio |h_w^GT(q_world)|: ${fmt(state.semanticWallErrM, 4)} m`;
+      }
+    }
+  }
+
+  function formatModeLabel(ps, gs, _prof, kMaxVal) {
+    let base = "v3.0 Oracle";
+    if (gs === "egocentric_image") base = ps === "odom" ? "v3.1 Egocentric" : "v3.1 Egocentric (oracle pose)";
+    else if (ps === "odom") base = "odom+GT";
+    const k = kMaxVal !== undefined ? kMaxVal : (el.kMax && el.kMax.value ? Number(el.kMax.value) : null);
+    return k && k > 0 ? `${base} (K=${k})` : base;
   }
 
   function recordCompletedRun() {
@@ -894,6 +951,7 @@ import {
     const g = state.gtComparison;
     state.runHistory.unshift({
       explorer: el.explorer.options[el.explorer.selectedIndex].text.split(" (")[0],
+      mode: formatModeLabel(state.poseSource, state.geometrySource, state.odomProfile),
       env: `${el.backend.value}/${el.nobj.value}obj`,
       nodes: `${g.recon_nodes}/${g.gt_nodes}`,
       edges: `${g.recon_edges}/${g.gt_edges}`,
@@ -901,6 +959,8 @@ import {
       wcov: g.weighted_node_volume_recall !== undefined ? g.weighted_node_volume_recall : null,
       steps: state.step,
       col: state.collisions,
+      maxDrift: state.maxDriftM,
+      wallErr: state.semanticWallErrM,
     });
     renderCompareTable();
   }
@@ -910,11 +970,12 @@ import {
     el.cmpTbody.innerHTML = state.runHistory
       .map(
         (r) =>
-          `<tr><td><b>${escapeHtml(r.explorer)}</b></td><td>${escapeHtml(r.env)}</td>` +
+          `<tr><td><b>${escapeHtml(r.explorer)}</b></td><td class="mono">${escapeHtml(r.mode || "v3.0 Oracle")}</td><td>${escapeHtml(r.env)}</td>` +
           `<td class="mono">${r.nodes}</td><td class="mono">${r.edges}</td>` +
           `<td class="mono" style="color:${r.f1 >= 0.999 ? "#166534" : PALETTE.red};font-weight:700">${fmt(r.f1, 3)}</td>` +
           `<td class="mono" style="color:${r.wcov !== null && r.wcov >= 0.98 ? "#166534" : ""}">${r.wcov !== null ? (r.wcov * 100).toFixed(1) + "%" : "—"}</td>` +
-          `<td class="mono">${r.steps}</td><td class="mono" style="color:${r.col > 0 ? PALETTE.red : "#166534"}">${r.col}</td></tr>`
+          `<td class="mono">${r.steps}</td><td class="mono" style="color:${r.col > 0 ? PALETTE.red : "#166534"}">${r.col}</td>` +
+          `<td class="mono">${r.wallErr !== null && r.wallErr !== undefined ? fmt(r.wallErr, 3) + "m" : "—"}</td></tr>`
       )
       .join("");
   }
@@ -941,13 +1002,22 @@ import {
       const areaTxt = state.areaData
         ? `θ=${fmt(state.areaData.theta_deg,0)}°: <b>${fmt(state.areaData.slice_area_m2,2)} m²</b> | S¹: <b>${fmt(state.areaData.s1_area_m2,2)} m²</b>`
         : "Calcolo…";
+      const gtSets = getGtComparisonSets();
+      const isFpNode = Boolean(gtSets && !gtSets.nodeKeys.has(nd.view_key));
+      const statusBanner = gtSets
+        ? (isFpNode
+            ? `<div class="insp-fp-alert"><b>⚠ FALSO POSITIVO (assente dal GT)</b><br/>${escapeHtml(describeFpDiff(nd, gtSets))}</div>`
+            : `<div class="insp-gt-ok">✓ Stato GT valido</div>`)
+        : "";
       el.inspBody.innerHTML = `
         <div class="insp-card">
           <h4>Nodo ${escapeHtml(nd.letter)} <span class="muted">(#${nd.id})</span></h4>
+          ${statusBanner}
           <div class="insp-kv">
             <span class="insp-k">Visibili</span><span class="mono">${escapeHtml(visTxt)}</span>
             <span class="insp-k">Relazioni</span><span class="mono">${escapeHtml(formatRelations(nd.view))}</span>
             <span class="insp-k">Posa scoperta</span><span class="mono">${dp ? `x=${fmt(dp[0])}, y=${fmt(dp[1])}, θ=${fmt(radToDeg(dp[2]),1)}°` : "—"}</span>
+            <span class="insp-k">Step scoperta</span><span class="mono">${meta.discovery_step ?? "—"}</span>
             <span class="insp-k">Visite</span><span class="mono">${meta.visit_count ?? 1}</span>
             <span class="insp-k">Area SE(2)</span><span>${areaTxt}</span>
           </div>
@@ -995,31 +1065,11 @@ import {
   }
 
   function syncEdgeStepper() {
-    const crs = (state.edgeWallData && state.edgeWallData.primitives && state.edgeWallData.primitives.crossings) || [];
-    if (crs.length > 0) {
-      state.crossingIdx = Math.max(0, Math.min(crs.length - 1, state.crossingIdx));
-      el.edgeStepper.classList.remove("hidden");
-      el.crCounter.textContent = `${state.crossingIdx + 1}/${crs.length}`;
-    } else {
-      el.edgeStepper.classList.add("hidden");
-    }
+    // Removed from Tab 1 bottom bars (detailed wall inspection lives in Tab 2)
   }
 
-  async function fetchNodeArea(nodeId, thetaDeg) {
-    const url = (state.exploreMode === "replay" && state.replay.runId)
-      ? `/api/replay/cell_area?run_id=${encodeURIComponent(state.replay.runId)}&node_id=${encodeURIComponent(nodeId)}&theta_deg=${encodeURIComponent(thetaDeg)}&mode=${encodeURIComponent(state.areaMode)}`
-      : `/api/cell_area?node_id=${encodeURIComponent(nodeId)}&theta_deg=${encodeURIComponent(thetaDeg)}&mode=${encodeURIComponent(state.areaMode)}`;
-    const res = await fetch(url);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (state.selectedNode !== nodeId) return;
-    state.areaData = data;
-    state.areaCanvasSlice = data.slice_b64 ? decodeMaskToCanvas(data.slice_b64, data.nx, data.ny, [37,99,235], 145) : null;
-    state.areaCanvasS1 = data.s1_b64 ? decodeMaskToCanvas(data.s1_b64, data.nx, data.ny, [13,148,136], 112) : null;
-    el.areaStats.textContent = `θ: ${fmt(data.slice_area_m2)} m² | S¹: ${fmt(data.s1_area_m2)} m²`;
-    if (el.lyrGrad.checked) fetchExploreGradient();
-    renderInspector();
-    drawWorld();
+  async function fetchNodeArea(_nodeId, _thetaDeg) {
+    // Tab 1 no longer triggers heavy /api/cell_area fetches
   }
 
   async function fetchExploreGradient() {
@@ -1076,10 +1126,6 @@ import {
     if (!state.selectedEdge || state.selectedEdge[0] !== u || state.selectedEdge[1] !== v) return;
     state.edgeWallData = data;
     state.crossingIdx = 0;
-    el.edgeBarLabel.textContent = `Arco ${data.u_letter} ↔ ${data.v_letter}`;
-    el.edgeBarDesc.textContent = data.walls.map(formatWall).join(" • ");
-    el.edgeBar.classList.remove("hidden");
-    syncEdgeStepper();
     if (el.lyrGrad.checked) fetchExploreGradient();
     renderInspector();
     drawWorld();
@@ -1090,39 +1136,180 @@ import {
     state.selectedNode = nid;
     state.selectedEdge = null;
     state.edgeWallData = null;
-    el.edgeBar.classList.add("hidden");
+    state.areaData = null; state.areaCanvasSlice = null; state.areaCanvasS1 = null;
     if (nid === null) {
-      state.areaData = null; state.areaCanvasSlice = null; state.areaCanvasS1 = null;
-      el.sliceBar.classList.add("hidden");
+      if (el.nodeActionPill) el.nodeActionPill.classList.add("hidden");
       renderInspector(); drawAllExplore(); return;
     }
     const nd = nodeById(nid);
-    const meta = state.nodeMeta[String(nid)] || {};
-    const dp = meta.discovery_pose;
-    const initTh = dp ? Math.round(radToDeg(dp[2])) : 0;
-    state.thetaDeg = initTh;
-    el.thetaSlider.value = String(initTh);
-    el.thetaVal.textContent = `${initTh}°`;
-    el.sliceLabel.textContent = `Nodo ${nd ? nd.letter : nid} — Area in SE(2)`;
-    el.sliceBar.classList.remove("hidden");
-    setTab("inspector"); syncButtons(); renderInspector();
-    fetchNodeArea(nid, initTh); drawAllExplore();
+    const vis = (nd && nd.view && nd.view.visible) ? nd.view.visible.map((o) => o.replace("OBJ_", "")).join(", ") : "∅";
+    if (el.napLabel) el.napLabel.textContent = `Stato ${nd ? nd.letter : nid}`;
+    if (el.napDesc) el.napDesc.textContent = vis ? `{${vis}}` : "∅";
+    if (el.napBtnNav) el.napBtnNav.textContent = `🎯 Naviga al nodo ${nd ? nd.letter : nid}`;
+    if (el.nodeActionPill) el.nodeActionPill.classList.remove("hidden");
+    setTab("inspector"); syncButtons(); renderInspector(); drawAllExplore();
   }
 
   function selectEdge(u, v) {
     stopThetaAnim();
     state.selectedNode = null; state.areaData = null; state.areaCanvasSlice = null; state.areaCanvasS1 = null;
-    el.sliceBar.classList.add("hidden");
+    if (el.nodeActionPill) el.nodeActionPill.classList.add("hidden");
     state.selectedEdge = [u, v];
     setTab("inspector"); syncButtons(); renderInspector();
     fetchEdgeWall(u, v); drawAllExplore();
   }
 
   function stopThetaAnim() {
-    if (state.thetaTimer) { clearInterval(state.thetaTimer); state.thetaTimer = null; el.btnPlayTheta.textContent = "▶ Ruota θ"; }
+    if (state.thetaTimer) { clearInterval(state.thetaTimer); state.thetaTimer = null; }
   }
   async function triggerNavigate(nid) {
     await apiPost("/api/navigate", { target_node: nid, controller: el.controller.value, kinematics: el.kinematics.value });
+  }
+
+  function drawEmpiricalWallsLayer(ctx, cam, w, h, empiricalWalls, edgeCrossings) {
+    ctx.save();
+    const colorFor = (kind) =>
+      kind === "left_of" ? "#ea580c" : kind === "in_front_of" ? "#dc2626" : "#0284c7";
+    const entries = empiricalWalls && Object.keys(empiricalWalls).length ? Object.values(empiricalWalls) : null;
+    if (entries) {
+      for (const ew of entries) {
+        const col = colorFor(ew.kind);
+        if (ew.has_line && Array.isArray(ew.p1) && Array.isArray(ew.p2)) {
+          const [x1, y1] = worldToScreenCam(cam, ew.p1[0], ew.p1[1], w, h);
+          const [x2, y2] = worldToScreenCam(cam, ew.p2[0], ew.p2[1], w, h);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.0;
+          ctx.setLineDash([6, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        for (const pt of ew.points || []) {
+          const [px, py] = worldToScreenCam(cam, pt[0], pt[1], w, h);
+          ctx.beginPath();
+          ctx.arc(px, py, 3.0, 0, Math.PI * 2);
+          ctx.fillStyle = col;
+          ctx.fill();
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+      }
+    } else if (edgeCrossings) {
+      Object.values(edgeCrossings).forEach((crs) => {
+        (crs || []).forEach((cr) => {
+          if (!cr || !Array.isArray(cr.pose) || cr.pose.length < 2) return;
+          const kind = cr.wall && cr.wall[0] ? cr.wall[0] : "visibility";
+          const col = colorFor(kind);
+          const [px, py] = worldToScreenCam(cam, cr.pose[0], cr.pose[1], w, h);
+          ctx.beginPath();
+          ctx.arc(px, py, 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = col;
+          ctx.fill();
+        });
+      });
+    }
+    ctx.restore();
+  }
+
+  function drawVisualObsLayer(ctx, cam, w, h, pose, visObs) {
+    if (!pose || !visObs || !Array.isArray(visObs.detections) || !visObs.detections.length) return;
+    const [rx, ry, rth] = pose;
+    const [rsx, rsy] = worldToScreenCam(cam, rx, ry, w, h);
+    ctx.save();
+    for (const d of visObs.detections) {
+      const ang = rth + Number(d.bearing || 0);
+      const rho = Number(d.depth || 0);
+      const wx = rx + rho * Math.cos(ang);
+      const wy = ry + rho * Math.sin(ang);
+      const [sx, sy] = worldToScreenCam(cam, wx, wy, w, h);
+      ctx.strokeStyle = "rgba(13,148,136,.78)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(rsx, rsy); ctx.lineTo(sx, sy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(13,148,136,.92)";
+      ctx.beginPath(); ctx.arc(sx, sy, 4.2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1; ctx.stroke();
+      ctx.font = "bold 9px ui-monospace, monospace";
+      ctx.fillStyle = "#0f766e";
+      const lbl = `${String(d.obj_id || "").replace("OBJ_", "")} (${rho.toFixed(1)}m)`;
+      ctx.fillText(lbl, sx + 6, sy - 4);
+    }
+    ctx.restore();
+  }
+
+  function drawLidarLayer(ctx, cam, w, h, pose, scan) {
+    if (!pose || !scan || !Array.isArray(scan.ranges) || !scan.ranges.length) return;
+    const [rx, ry, th] = pose;
+    const [sx0, sy0] = worldToScreenCam(cam, rx, ry, w, h);
+    const a0 = Number(scan.angle_min ?? -Math.PI);
+    const da = Number(scan.angle_increment ?? (2 * Math.PI) / scan.ranges.length);
+    const cbfTh = Number(scan.cbf_thresh ?? 0.9);
+    ctx.save();
+    for (let i = 0; i < scan.ranges.length; i++) {
+      const r = Number(scan.ranges[i]);
+      if (!(r > 0)) continue;
+      const aw = th + a0 + i * da;
+      const [hx, hy] = worldToScreenCam(cam, rx + r * Math.cos(aw), ry + r * Math.sin(aw), w, h);
+      const isCbf = r <= cbfTh;
+      ctx.strokeStyle = isCbf ? "rgba(220,38,38,.68)" : "rgba(14,165,233,.28)";
+      ctx.lineWidth = isCbf ? 1.55 : 0.85;
+      ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(hx, hy); ctx.stroke();
+      ctx.fillStyle = isCbf ? "#dc2626" : "rgba(14,165,233,.65)";
+      ctx.beginPath(); ctx.arc(hx, hy, isCbf ? 2.8 : 1.7, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawOdomGhostLayer(ctx, cam, w, h, world, truePose, odomPose, odomTraj, driftM) {
+    ctx.save();
+    if (Array.isArray(odomTraj) && odomTraj.length > 1) {
+      ctx.beginPath();
+      const [ox0, oy0] = worldToScreenCam(cam, odomTraj[0].x, odomTraj[0].y, w, h);
+      ctx.moveTo(ox0, oy0);
+      for (let i = 1; i < odomTraj.length; i++) {
+        const [ox, oy] = worldToScreenCam(cam, odomTraj[i].x, odomTraj[i].y, w, h);
+        ctx.lineTo(ox, oy);
+      }
+      ctx.strokeStyle = "rgba(147,51,234,.75)";
+      ctx.lineWidth = 1.9;
+      ctx.setLineDash([6, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (odomPose && truePose) {
+      const [tx, ty] = worldToScreenCam(cam, truePose[0], truePose[1], w, h);
+      const [ox, oy] = worldToScreenCam(cam, odomPose[0], odomPose[1], w, h);
+      const err = driftM !== null && driftM !== undefined ? driftM : Math.hypot(odomPose[0] - truePose[0], odomPose[1] - truePose[1]);
+      if (err >= 0.015) {
+        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(ox, oy);
+        ctx.strokeStyle = "#d97706"; ctx.lineWidth = 1.8; ctx.setLineDash([3, 3]); ctx.stroke();
+        ctx.setLineDash([]);
+        if (err >= 0.03) {
+          ctx.fillStyle = "rgba(255,255,255,.9)";
+          ctx.font = "bold 9.5px ui-monospace, monospace";
+          const lbl = `Δ=${err.toFixed(2)}m`;
+          const mx = 0.5 * (tx + ox) + 5, my = 0.5 * (ty + oy) - 4;
+          const tw = ctx.measureText(lbl).width;
+          ctx.fillRect(mx - 2, my - 9, tw + 4, 12);
+          ctx.fillStyle = "#b45309";
+          ctx.fillText(lbl, mx, my);
+        }
+      }
+      const rPx = Math.max(7, ((world && world.robot_radius) || 0.3) * cam.scale);
+      const th = odomPose[2];
+      ctx.beginPath(); ctx.arc(ox, oy, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(147,51,234,.14)"; ctx.fill();
+      ctx.strokeStyle = "#9333ea"; ctx.lineWidth = 2.0; ctx.setLineDash([5, 3]); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + Math.cos(th) * (rPx + 7), oy - Math.sin(th) * (rPx + 7));
+      ctx.strokeStyle = "#9333ea"; ctx.lineWidth = 2.2; ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // ------------------------------------------------------------------ drawing Tab 1
@@ -1216,21 +1403,18 @@ import {
       });
     }
 
+    if (el.lyrLidar && el.lyrLidar.checked && state.pose && state.rangeScan) {
+      drawLidarLayer(wCtx, state.cam, w, h, state.pose, state.rangeScan);
+    }
+
+    if (el.lyrCamera && el.lyrCamera.checked && state.pose && state.visualObs) {
+      drawVisualObsLayer(wCtx, state.cam, w, h, state.pose, state.visualObs);
+    }
+
     drawObjectsAndObstacles(wCtx, state.cam, state.world, w, h);
 
-    if (el.lyrEst.checked && state.estPos) {
-      Object.entries(state.estPos).forEach(([oid, ep]) => {
-        const [ex, ey] = worldToScreenCam(state.cam, ep[0], ep[1], w, h);
-        const trueP = state.world && state.world.objects ? state.world.objects[oid] : null;
-        if (trueP) {
-          const [tx, ty] = worldToScreenCam(state.cam, trueP[0], trueP[1], w, h);
-          wCtx.save(); wCtx.strokeStyle = "rgba(200,16,46,.45)"; wCtx.setLineDash([3,3]);
-          wCtx.beginPath(); wCtx.moveTo(tx, ty); wCtx.lineTo(ex, ey); wCtx.stroke(); wCtx.restore();
-        }
-        wCtx.save(); wCtx.strokeStyle = PALETTE.red; wCtx.lineWidth = 2.2;
-        wCtx.beginPath(); wCtx.moveTo(ex-5, ey-5); wCtx.lineTo(ex+5, ey+5);
-        wCtx.moveTo(ex+5, ey-5); wCtx.lineTo(ex-5, ey+5); wCtx.stroke(); wCtx.restore();
-      });
+    if (el.lyrEmpWalls && el.lyrEmpWalls.checked) {
+      drawEmpiricalWallsLayer(wCtx, state.cam, w, h, state.empiricalWalls, state.edgeCrossings);
     }
 
     // State Graph overlaid on map with fanned overlapping nodes
@@ -1290,38 +1474,63 @@ import {
         }
       });
 
+      const gtSetsW = getGtComparisonSets();
+      const hlFpW = Boolean(el.lyrFpHighlight && el.lyrFpHighlight.checked && gtSetsW);
       state.graph.edges.forEach((e) => {
         const p1 = state.mapNodesPos.get(e.u), p2 = state.mapNodesPos.get(e.v);
         if (!p1 || !p2) return;
+        const nu = nodeById(e.u), nv = nodeById(e.v);
         const isSel = state.selectedEdge && edgeKey(state.selectedEdge[0], state.selectedEdge[1]) === edgeKey(e.u, e.v);
         const isHov = state.hoveredEdge && edgeKey(state.hoveredEdge[0], state.hoveredEdge[1]) === edgeKey(e.u, e.v);
         const isPlan = plannedSet.has(edgeKey(e.u, e.v));
         const isRel = e.category === "relation";
+        const isFpE = hlFpW && nu && nv && (!gtSetsW.edgeKeys.has([nu.view_key, nv.view_key].sort().join("||")) || !gtSetsW.nodeKeys.has(nu.view_key) || !gtSetsW.nodeKeys.has(nv.view_key));
         wCtx.save(); wCtx.beginPath(); wCtx.moveTo(p1.x, p1.y); wCtx.lineTo(p2.x, p2.y);
-        wCtx.strokeStyle = isPlan ? PALETTE.gold : isRel ? PALETTE.red : "rgba(51,51,51,.55)";
-        wCtx.lineWidth = isSel || isHov || isPlan ? 3.4 : isRel ? 2.0 : 1.3;
+        if (isFpE && !isSel && !isPlan) {
+          wCtx.strokeStyle = isRel ? "#dc2626" : "#f97316";
+          wCtx.setLineDash([4, 3]);
+          wCtx.lineWidth = isHov ? 3.2 : 1.9;
+        } else {
+          wCtx.strokeStyle = isPlan ? PALETTE.gold : isRel ? PALETTE.red : "rgba(51,51,51,.55)";
+          wCtx.lineWidth = isSel || isHov || isPlan ? 3.4 : isRel ? 2.0 : 1.3;
+        }
         wCtx.stroke(); wCtx.restore();
       });
 
       state.graph.nodes.forEach((nd) => {
         const p = state.mapNodesPos.get(nd.id); if (!p) return;
         const isCur = nd.id === state.currentNode, isSel = nd.id === state.selectedNode, isHov = nd.id === state.hoveredNode;
+        const isFpN = hlFpW && !gtSetsW.nodeKeys.has(nd.view_key);
         const lvl = Math.min(nd.view.visible.length, 4);
         const r = isSel || isHov || isCur ? 11.5 : 9.5;
         wCtx.save();
         if (isCur) {
-          wCtx.fillStyle = PALETTE.nodeVivid[lvl];
+          wCtx.fillStyle = isFpN ? "#dc2626" : PALETTE.nodeVivid[lvl];
           wCtx.globalAlpha = 0.26;
           wCtx.beginPath(); wCtx.arc(p.x, p.y, r + 4.5, 0, Math.PI * 2); wCtx.fill();
           wCtx.globalAlpha = 1.0;
         }
-        wCtx.fillStyle = isCur ? PALETTE.nodeVivid[lvl] : PALETTE.nodeFill[lvl];
-        wCtx.strokeStyle = isSel ? "#1d4ed8" : isHov ? PALETTE.red : isCur ? PALETTE.nodeDark[lvl] : PALETTE.black;
-        wCtx.lineWidth = isSel || isHov || isCur ? (isCur && isSel ? 3.2 : 2.8) : 1.5;
+        if (isFpN) {
+          wCtx.fillStyle = isCur ? "#dc2626" : "#fee2e2";
+          wCtx.strokeStyle = isSel ? "#1d4ed8" : "#dc2626";
+          wCtx.lineWidth = isSel || isHov || isCur ? 2.8 : 2.1;
+          wCtx.setLineDash([3, 2]);
+        } else {
+          wCtx.fillStyle = isCur ? PALETTE.nodeVivid[lvl] : PALETTE.nodeFill[lvl];
+          wCtx.strokeStyle = isSel ? "#1d4ed8" : isHov ? PALETTE.red : isCur ? PALETTE.nodeDark[lvl] : PALETTE.black;
+          wCtx.lineWidth = isSel || isHov || isCur ? (isCur && isSel ? 3.2 : 2.8) : 1.5;
+        }
         wCtx.beginPath(); wCtx.arc(p.x, p.y, r, 0, Math.PI * 2); wCtx.fill(); wCtx.stroke();
-        wCtx.fillStyle = isCur ? "#ffffff" : "#111827";
+        wCtx.setLineDash([]);
+        wCtx.fillStyle = isCur ? "#ffffff" : (isFpN ? "#991b1b" : "#111827");
         wCtx.font = "bold 10px sans-serif"; wCtx.textAlign = "center"; wCtx.textBaseline = "middle";
-        wCtx.fillText(nd.letter, p.x, p.y + 0.5); wCtx.restore();
+        wCtx.fillText(nd.letter, p.x, p.y + 0.5);
+        if (isFpN) {
+          const bx = p.x + r * 0.72, by = p.y - r * 0.72;
+          wCtx.fillStyle = "#dc2626"; wCtx.beginPath(); wCtx.arc(bx, by, 4.0, 0, Math.PI * 2); wCtx.fill();
+          wCtx.fillStyle = "#ffffff"; wCtx.font = "bold 7.2px sans-serif"; wCtx.fillText("!", bx, by + 0.4);
+        }
+        wCtx.restore();
       });
     }
 
@@ -1339,13 +1548,64 @@ import {
     if (state.pose && state.world) drawRobotCam(wCtx, state.cam, w, h, state.pose, state.world.robot_radius);
   }
 
+  function getGtComparisonSets() {
+    const gg = state.world && state.world.gt_ghost;
+    if (!gg || !Array.isArray(gg.nodes) || !gg.nodes.length) return null;
+    const nodeKeys = new Set();
+    const byVis = new Map();
+    gg.nodes.forEach((gn) => {
+      nodeKeys.add(gn.view_key);
+      const vk = [...(gn.visible || [])].sort().join(",");
+      if (!byVis.has(vk)) byVis.set(vk, []);
+      byVis.get(vk).push(gn);
+    });
+    const edgeKeys = new Set();
+    (gg.edges || []).forEach((ge) => {
+      if (ge.u_key && ge.v_key) edgeKeys.add([ge.u_key, ge.v_key].sort().join("||"));
+    });
+    return { nodeKeys, edgeKeys, byVis };
+  }
+
+  function describeFpDiff(nd, gtSets) {
+    if (!nd || !gtSets) return "Assente dal GT";
+    const vis = (nd.view && nd.view.visible) || [];
+    const rels = (nd.view && nd.view.relations) || [];
+    const vk = [...vis].sort().join(",");
+    const cands = gtSets.byVis.get(vk);
+    if (!cands || !cands.length) {
+      return `Combinazione visibili {${vis.map((o) => o.replace("OBJ_", "")).join(", ")}} assente dal GT`;
+    }
+    const relKey = (r) => `${r[0]}(${String(r[1]).replace("OBJ_", "")},${String(r[2]).replace("OBJ_", "")})`;
+    const ndSet = new Set(rels.map(relKey));
+    let best = cands[0], bestOverlap = -1, bestGtSet = new Set();
+    cands.forEach((gn) => {
+      const gs = new Set((gn.relations || []).map(relKey));
+      let ov = 0;
+      ndSet.forEach((k) => { if (gs.has(k)) ov += 1; });
+      if (ov > bestOverlap) { bestOverlap = ov; best = gn; bestGtSet = gs; }
+    });
+    const extra = [...ndSet].filter((k) => !bestGtSet.has(k));
+    const miss = [...bestGtSet].filter((k) => !ndSet.has(k));
+    if (extra.length || miss.length) {
+      return `Flip vs GT più vicino (${best.letter || "?"}): ${extra.join(", ") || "∅"} invece di ${miss.join(", ") || "∅"}`;
+    }
+    return `Diverso dal GT più vicino (${best.letter || "?"})`;
+  }
+
   function drawLayeredGraph(ctx, canvas, graphObj, opts = {}) {
     const { w, h, dpr } = fitCanvas(canvas);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fcfdff";
     ctx.fillRect(0, 0, w, h);
 
-    const ghostNodes = (opts.showGhost && state.world && state.world.gt_ghost && state.world.gt_ghost.nodes) || [];
+    const customGhost = opts.gtGhost || null;
+    const ghostNodes = customGhost
+      ? (customGhost.missing_nodes || []).map((mn) => ({
+          view_key: mn.view_key,
+          visible: (mn.view && mn.view.visible) || [],
+          letter: mn.letter || "?",
+        }))
+      : ((opts.showGhost && state.world && state.world.gt_ghost && state.world.gt_ghost.nodes) || []);
     const reconByKey = new Map();
     graphObj.nodes.forEach((n) => reconByKey.set(n.view_key, n));
 
@@ -1360,12 +1620,21 @@ import {
     });
     allItems.forEach((it) => { if (!layers.has(it.level)) layers.set(it.level, []); layers.get(it.level).push(it); });
 
+    const gtSets = opts.gtSets || null;
+    const hlFp = Boolean(opts.highlightFp && gtSets);
     const levels = Array.from(layers.keys()).sort((a, b) => a - b);
     const keyPos = new Map();
     const padX = 24, padY = 22, usableH = Math.max(30, h - padY * 2 - 12);
     const rowStep = levels.length > 1 ? usableH / (levels.length - 1) : 0;
     levels.forEach((lvl, li) => {
-      const items = layers.get(lvl).sort((a, b) => a.key.localeCompare(b.key));
+      const items = layers.get(lvl).sort((a, b) => {
+        if (gtSets) {
+          const aFp = a.recon && !gtSets.nodeKeys.has(a.key) ? 1 : 0;
+          const bFp = b.recon && !gtSets.nodeKeys.has(b.key) ? 1 : 0;
+          if (aFp !== bFp) return aFp - bFp;
+        }
+        return a.key.localeCompare(b.key);
+      });
       const y = h - padY - 10 - li * rowStep;
       const usableW = Math.max(30, w - padX * 2);
       const xStep = items.length > 1 ? usableW / (items.length - 1) : 0;
@@ -1373,24 +1642,30 @@ import {
     });
 
     const outNodes = new Map(), outEdges = [];
-    if (opts.showGhost && state.world && state.world.gt_ghost) {
+    const ghostEdges = customGhost
+      ? (customGhost.missing_edges || []).map((me) => ({ u_key: me.u_view_key, v_key: me.v_view_key }))
+      : ((opts.showGhost && state.world && state.world.gt_ghost && state.world.gt_ghost.edges) || []);
+    if (ghostEdges.length) {
       const reconEdgeKeys = new Set();
       graphObj.edges.forEach((e) => {
         const nu = nodeById(e.u, graphObj), nv = nodeById(e.v, graphObj);
         if (nu && nv) reconEdgeKeys.add([nu.view_key, nv.view_key].sort().join("||"));
       });
-      state.world.gt_ghost.edges.forEach((ge) => {
+      ghostEdges.forEach((ge) => {
+        if (!ge.u_key || !ge.v_key) return;
         if (reconEdgeKeys.has([ge.u_key, ge.v_key].sort().join("||"))) return;
         const p1 = keyPos.get(ge.u_key), p2 = keyPos.get(ge.v_key);
         if (!p1 || !p2) return;
         ctx.save(); ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
-        ctx.strokeStyle = PALETTE.gtGhost; ctx.lineWidth = 1.5; ctx.setLineDash([4,4]); ctx.stroke(); ctx.restore();
+        ctx.strokeStyle = customGhost ? "#d97706" : PALETTE.gtGhost;
+        ctx.lineWidth = customGhost ? 1.8 : 1.5; ctx.setLineDash([4,4]); ctx.stroke(); ctx.restore();
       });
     }
 
     const plannedSet = new Set();
     if (opts.plannedPath) for (let i = 1; i < opts.plannedPath.length; i++) plannedSet.add(edgeKey(opts.plannedPath[i-1], opts.plannedPath[i]));
 
+    let fpNodes = 0, fpEdges = 0;
     graphObj.edges.forEach((e) => {
       const nu = nodeById(e.u, graphObj), nv = nodeById(e.v, graphObj);
       if (!nu || !nv) return;
@@ -1400,11 +1675,19 @@ import {
       const isSel = opts.selectedEdge && edgeKey(opts.selectedEdge[0], opts.selectedEdge[1]) === edgeKey(e.u, e.v);
       const isHov = opts.hoveredEdge && edgeKey(opts.hoveredEdge[0], opts.hoveredEdge[1]) === edgeKey(e.u, e.v);
       const isPlan = plannedSet.has(edgeKey(e.u, e.v));
+      const isFpEdge = Boolean(gtSets && (!gtSets.edgeKeys.has([nu.view_key, nv.view_key].sort().join("||")) || !gtSets.nodeKeys.has(nu.view_key) || !gtSets.nodeKeys.has(nv.view_key)));
+      if (isFpEdge) fpEdges += 1;
       const bothHl = !opts.highlightNodes || (opts.highlightNodes.has(e.u) && opts.highlightNodes.has(e.v));
       ctx.save(); ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
       ctx.globalAlpha = (isSel || isHov || isPlan || bothHl) ? 1.0 : 0.22;
-      ctx.strokeStyle = isSel ? PALETTE.red : isPlan ? PALETTE.gold : isRel ? PALETTE.red : PALETTE.black;
-      ctx.lineWidth = isSel || isHov || isPlan ? 3.5 : isRel ? 2.2 : 1.3;
+      if (hlFp && isFpEdge && !isSel && !isPlan) {
+        ctx.strokeStyle = isRel ? "#dc2626" : "#f97316";
+        ctx.lineWidth = isHov ? 3.2 : 2.0;
+        ctx.setLineDash([5, 3]);
+      } else {
+        ctx.strokeStyle = isSel ? PALETTE.red : isPlan ? PALETTE.gold : isRel ? PALETTE.red : PALETTE.black;
+        ctx.lineWidth = isSel || isHov || isPlan ? 3.5 : isRel ? 2.2 : 1.3;
+      }
       ctx.stroke();
       if (isPlan && opts.edgeWeights) {
         const ew = opts.edgeWeights[edgeKey(e.u, e.v)];
@@ -1432,11 +1715,13 @@ import {
       const isHov = rn.id === opts.hoveredNode;
       const isNeigh = opts.neighborNodes && opts.neighborNodes.has(rn.id);
       const isDim = opts.highlightNodes && !opts.highlightNodes.has(rn.id) && !isCur && !isSel && !isSel2 && !isNeigh;
+      const isFpNode = Boolean(gtSets && !gtSets.nodeKeys.has(rn.view_key));
+      if (isFpNode) fpNodes += 1;
       const lvl = Math.min(rn.view.visible.length, 4);
       const customCol = opts.nodeColorFn ? opts.nodeColorFn(rn, isCur) : null;
-      const curFill = customCol && customCol.vivid ? customCol.vivid : PALETTE.nodeVivid[lvl];
-      const curDark = customCol && customCol.dark ? customCol.dark : PALETTE.nodeDark[lvl];
-      const normFill = customCol ? (typeof customCol === "string" ? customCol : customCol.soft) : PALETTE.nodeFill[lvl];
+      const curFill = (hlFp && isFpNode) ? "#dc2626" : (customCol && customCol.vivid ? customCol.vivid : PALETTE.nodeVivid[lvl]);
+      const curDark = (hlFp && isFpNode) ? "#991b1b" : (customCol && customCol.dark ? customCol.dark : PALETTE.nodeDark[lvl]);
+      const normFill = (hlFp && isFpNode) ? "#fee2e2" : (customCol ? (typeof customCol === "string" ? customCol : customCol.soft) : PALETTE.nodeFill[lvl]);
       ctx.save();
       ctx.globalAlpha = isDim ? 0.30 : 1.0;
       if (isCur) {
@@ -1446,14 +1731,22 @@ import {
         ctx.globalAlpha = isDim ? 0.30 : 1.0;
       }
       ctx.fillStyle = isCur ? curFill : normFill;
-      ctx.strokeStyle = isSel2 ? PALETTE.red : isSel ? "#1d4ed8" : isHov ? PALETTE.red : isCur ? curDark : isNeigh ? PALETTE.gold : PALETTE.black;
-      ctx.lineWidth = isSel || isSel2 || isHov || isCur ? (isCur && (isSel || isSel2) ? 3.2 : 2.8) : isNeigh ? 2.2 : 1.4;
-      if (isNeigh && !isSel && !isSel2 && !isCur) ctx.setLineDash([3, 2]);
+      ctx.strokeStyle = isSel2 ? PALETTE.red : isSel ? "#1d4ed8" : isHov ? PALETTE.red : (hlFp && isFpNode) ? "#dc2626" : isCur ? curDark : isNeigh ? PALETTE.gold : PALETTE.black;
+      ctx.lineWidth = (hlFp && isFpNode) ? (isCur || isSel || isHov ? 3.0 : 2.3) : (isSel || isSel2 || isHov || isCur ? (isCur && (isSel || isSel2) ? 3.2 : 2.8) : isNeigh ? 2.2 : 1.4);
+      if ((hlFp && isFpNode) || (isNeigh && !isSel && !isSel2 && !isCur)) ctx.setLineDash([3, 2]);
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = isCur ? "#ffffff" : "#111827";
+      ctx.fillStyle = isCur ? "#ffffff" : (hlFp && isFpNode ? "#991b1b" : "#111827");
       ctx.font = "bold 10px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText(rn.letter, x, y + 0.5);
+      if (hlFp && isFpNode) {
+        const bx = x + r * 0.72, by = y - r * 0.72;
+        ctx.fillStyle = "#dc2626";
+        ctx.beginPath(); ctx.arc(bx, by, 4.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 7.4px sans-serif";
+        ctx.fillText("!", bx, by + 0.4);
+      }
       // Dijkstra cost-to-go badge
       if (opts.dijkstraCosts && opts.dijkstraCosts[String(rn.id)] !== undefined) {
         const cVal = opts.dijkstraCosts[String(rn.id)];
@@ -1463,13 +1756,16 @@ import {
       ctx.restore();
       outNodes.set(rn.id, { x, y, r });
     });
-    return { nodes: outNodes, edges: outEdges };
+    return { nodes: outNodes, edges: outEdges, fpNodes, fpEdges };
   }
 
   function drawAllExplore() {
     drawWorld();
+    const gtSets = getGtComparisonSets();
     state.graphLayout = drawLayeredGraph(gCtx, graphCanvas, state.graph, {
       showGhost: el.lyrGtGhost.checked,
+      highlightFp: Boolean(el.lyrFpHighlight && el.lyrFpHighlight.checked),
+      gtSets,
       plannedPath: state.plannedPath,
       dijkstraCosts: state.dijkstraCosts,
       edgeWeights: state.edgeWeights,
@@ -1479,6 +1775,22 @@ import {
       selectedEdge: state.selectedEdge,
       hoveredEdge: state.hoveredEdge,
     });
+    if (el.graphFpBadge) {
+      if (gtSets && state.graph.nodes.length) {
+        const fpn = state.graphLayout.fpNodes || 0;
+        const fpe = state.graphLayout.fpEdges || 0;
+        el.graphFpBadge.classList.remove("hidden", "fp-badge-ok", "fp-badge-alert");
+        if (fpn > 0 || fpe > 0) {
+          el.graphFpBadge.classList.add("fp-badge-alert");
+          el.graphFpBadge.textContent = `⚠ FP: +${fpn} nodi, +${fpe} archi`;
+        } else {
+          el.graphFpBadge.classList.add("fp-badge-ok");
+          el.graphFpBadge.textContent = "✓ FP: 0";
+        }
+      } else {
+        el.graphFpBadge.classList.add("hidden");
+      }
+    }
     drawPotentialChart();
   }
 
@@ -1488,9 +1800,14 @@ import {
     const meta = state.nodeMeta[String(nodeId)] || {};
     const dp = meta.discovery_pose;
     const visTxt = nd.view.visible.length ? `{${nd.view.visible.map((o) => o.replace("OBJ_","")).join(", ")}}` : "∅";
+    const gtSets = getGtComparisonSets();
+    const isFp = Boolean(gtSets && !gtSets.nodeKeys.has(nd.view_key));
     el.tooltip.innerHTML =
+      (isFp ? `<div style="color:#b91c1c;font-weight:800;margin-bottom:2px">⚠ FALSO POSITIVO (assente dal GT)</div>` : "") +
       `<b>Nodo ${escapeHtml(nd.letter)} (#${nd.id})</b><br>V = ${escapeHtml(visTxt)}<br>R = ${escapeHtml(formatRelations(nd.view))}<br>` +
-      (dp ? `Posa gen.: x=${fmt(dp[0])}, y=${fmt(dp[1])}, θ=${fmt(radToDeg(dp[2]),1)}°` : "Posa gen.: —");
+      (isFp ? `<span style="color:#991b1b">${escapeHtml(describeFpDiff(nd, gtSets))}</span><br>` : "") +
+      (dp ? `Posa gen.: x=${fmt(dp[0])}, y=${fmt(dp[1])}, θ=${fmt(radToDeg(dp[2]),1)}°` : "Posa gen.: —") +
+      ` · Step ${meta.discovery_step ?? "—"} · Visite ${meta.visit_count ?? 1}`;
     const rect = worldCanvas.parentElement.getBoundingClientRect();
     el.tooltip.style.left = `${Math.min(rect.width - 250, Math.max(8, clientX - rect.left + 12))}px`;
     el.tooltip.style.top = `${Math.min(rect.height - 90, Math.max(8, clientY - rect.top + 12))}px`;
@@ -1501,17 +1818,28 @@ import {
   function applySnapshot(snap) {
     state.runId = snap.run_id || 0; state.status = snap.status || "idle"; state.mode = snap.mode || "explore";
     state.paused = !!snap.paused; state.phase = snap.phase || "idle";
+    if (snap.config) {
+      state.poseSource = snap.config.pose_source || "oracle";
+      state.geometrySource = snap.config.geometry_source || "oracle";
+      state.odomProfile = snap.config.odom_profile || "zero";
+    }
     if (snap.world) { state.world = snap.world; if (!state.cam.userMoved) autoFitCam(state.cam, state.world, worldCanvas); }
     state.pose = snap.pose || null; state.currentNode = snap.current_node ?? null; state.currentLetter = snap.current_letter || "";
+    state.odomPose = snap.odom_pose || null; state.odomTrajectory = snap.odom_trajectory || [];
+    state.driftM = snap.drift_m ?? null; state.driftRad = snap.drift_rad ?? null; state.maxDriftM = snap.max_drift_m ?? null;
+    state.semanticWallErrM = snap.semantic_wall_err_m ?? null; state.rangeScan = snap.range_scan || null; state.visualObs = snap.visual_obs || null;
+    state.empiricalWalls = snap.empirical_walls || {};
     state.visible = snap.visible || []; state.step = snap.step || 0; state.collisions = snap.collisions || 0;
     state.potential = snap.potential ?? null; state.minClearance = snap.min_clearance ?? null;
     state.graph = snap.graph || { nodes: [], edges: [] }; state.nodeMeta = snap.node_meta || {};
     state.edgeCrossings = snap.edge_crossings || {}; state.trajectory = snap.trajectory || [];
-    state.estPos = snap.est_pos || {}; state.frontierCandidates = snap.frontier_candidates || [];
+    state.frontierCandidates = snap.frontier_candidates || [];
     state.plannedPath = snap.planned_path || []; state.gtComparison = snap.gt_comparison || null;
     state.dijkstraCosts = snap.dijkstra_costs || {}; state.edgeWeights = snap.edge_weights || {};
     state.activeNavEdge = snap.active_nav_edge || null; state.controllerPhase = snap.controller_phase || "";
     state.potentialHistory = snap.potential_history || [];
+    state.hasUnsavedStaging = Boolean(snap.has_unsaved_staging);
+    state.savedReplayRunId = snap.saved_replay_run_id || null;
     el.logBox.innerHTML = "";
     (snap.reasoning_log || []).forEach(appendReasoningEntry);
     syncButtons(); updateMetrics(); drawAllExplore();
@@ -1524,12 +1852,20 @@ import {
     if (msg.type === "snapshot") return applySnapshot(msg);
     if (msg.type === "world_init") {
       state.runId = msg.run_id;
+      if (msg.config) {
+        state.poseSource = msg.config.pose_source || "oracle";
+        state.geometrySource = msg.config.geometry_source || "oracle";
+        state.odomProfile = msg.config.odom_profile || "zero";
+      }
       state.world = { room_bounds: msg.room_bounds, obstacles: msg.obstacles, objects: msg.objects, sensor_config: msg.sensor_config, robot_radius: msg.robot_radius, gt_ghost: msg.gt_ghost };
-      state.pose = msg.start_pose; state.trajectory = []; state.estPos = {}; state.frontierCandidates = []; state.plannedPath = [];
+      state.pose = msg.start_pose; state.trajectory = []; state.empiricalWalls = {}; state.frontierCandidates = []; state.plannedPath = [];
+      state.odomPose = null; state.odomTrajectory = []; state.driftM = null; state.driftRad = null; state.maxDriftM = null; state.semanticWallErrM = null; state.rangeScan = null; state.visualObs = null;
       state.dijkstraCosts = {}; state.edgeWeights = {}; state.activeNavEdge = null; state.controllerPhase = ""; state.potentialHistory = [];
       state.gradData = null; state.wallsOverlay = null;
       state.selectedNode = null; state.selectedEdge = null; state.areaData = null; state.areaCanvasSlice = null; state.areaCanvasS1 = null; state.edgeWallData = null;
-      el.sliceBar.classList.add("hidden"); el.edgeBar.classList.add("hidden"); el.logBox.innerHTML = "";
+      state.hasUnsavedStaging = false;
+      if (el.nodeActionPill) el.nodeActionPill.classList.add("hidden");
+      el.logBox.innerHTML = "";
       autoFitCam(state.cam, state.world, worldCanvas); drawAllExplore();
       if (el.lyrWalls.checked) fetchExploreWalls();
       return;
@@ -1542,7 +1878,14 @@ import {
         state.potentialHistory.push({ step: state.step, potential: state.potential, phase: state.controllerPhase || "align", node: state.currentNode });
         if (state.potentialHistory.length > 600) state.potentialHistory.shift();
       }
-      if (msg.est_pos) state.estPos = msg.est_pos;
+      if (msg.odom_pose !== undefined) state.odomPose = msg.odom_pose;
+      if (msg.odom_trajectory_delta && msg.odom_trajectory_delta.length) state.odomTrajectory.push(...msg.odom_trajectory_delta);
+      if (msg.drift_m !== undefined) state.driftM = msg.drift_m;
+      if (msg.drift_rad !== undefined) state.driftRad = msg.drift_rad;
+      if (msg.max_drift_m !== undefined) state.maxDriftM = msg.max_drift_m;
+      if (msg.semantic_wall_err_m !== undefined) state.semanticWallErrM = msg.semantic_wall_err_m;
+      if (msg.range_scan !== undefined) state.rangeScan = msg.range_scan;
+      if (msg.visual_obs !== undefined) state.visualObs = msg.visual_obs;
       if (msg.frontier_candidates) state.frontierCandidates = msg.frontier_candidates;
       if (msg.planned_path) state.plannedPath = msg.planned_path;
       if (msg.trajectory_delta && msg.trajectory_delta.length) state.trajectory.push(...msg.trajectory_delta);
@@ -1551,6 +1894,7 @@ import {
     if (msg.type === "graph_update") {
       state.graph = msg.graph || state.graph; state.nodeMeta = msg.node_meta || state.nodeMeta;
       state.edgeCrossings = msg.edge_crossings || state.edgeCrossings;
+      if (msg.empirical_walls) state.empiricalWalls = msg.empirical_walls;
       if (msg.gt_comparison) state.gtComparison = msg.gt_comparison;
       updateMetrics(); if (state.activeView === "explore") drawAllExplore(); return;
     }
@@ -1580,6 +1924,8 @@ import {
     }
     if (msg.type === "status") {
       state.status = msg.status || state.status; state.mode = msg.mode || state.mode; state.paused = !!msg.paused;
+      if (msg.has_unsaved_staging !== undefined) state.hasUnsavedStaging = Boolean(msg.has_unsaved_staging);
+      if (msg.saved_replay_run_id !== undefined) state.savedReplayRunId = msg.saved_replay_run_id;
       syncButtons(); if (msg.message) el.phaseText.textContent = msg.message;
       if (state.status === "done") recordCompletedRun();
       renderInspector();
@@ -1678,7 +2024,12 @@ import {
     controller: el.controller.value,
     kinematics: el.kinematics.value,
     occlusion_3d: el.occ3d.checked,
-    save_replay: Boolean(el.saveReplay && el.saveReplay.checked),
+    pose_source: el.poseSource ? el.poseSource.value : "odom",
+    geometry_source: el.geomSource ? el.geomSource.value : "egocentric_image",
+    odom_profile: "zero",
+    noise_profile: el.noiseProfile ? el.noiseProfile.value : "none",
+    filter_mode: el.filterMode ? el.filterMode.value : "none",
+    max_visible_objects: el.kMax && el.kMax.value ? Number(el.kMax.value) : null,
     speed: SPEED_STEPS[Number(el.speed.value)],
   });
   el.btnPause.onclick = () => apiPost("/api/control", { action: state.paused ? "resume" : "pause" });
@@ -1694,43 +2045,51 @@ import {
     const i = Number(el.speed.value); el.speedLabel.textContent = SPEED_LABELS[i];
     apiPost("/api/control", { action: "speed", speed: SPEED_STEPS[i] });
   };
-  el.thetaSlider.oninput = () => {
-    const deg = Number(el.thetaSlider.value); state.thetaDeg = deg; el.thetaVal.textContent = `${deg}°`;
-    if (state.selectedNode !== null) fetchNodeArea(state.selectedNode, deg);
-  };
-  el.btnPlayTheta.onclick = () => {
-    if (state.thetaTimer) return stopThetaAnim();
-    el.btnPlayTheta.textContent = "⏸ Stop θ";
-    state.thetaTimer = setInterval(() => {
-      if (state.selectedNode === null) return stopThetaAnim();
-      let next = state.thetaDeg + 6; if (next > 180) next = -180;
-      state.thetaDeg = next; el.thetaSlider.value = String(next); el.thetaVal.textContent = `${next}°`;
-      fetchNodeArea(state.selectedNode, next);
-    }, 110);
-  };
-  document.querySelectorAll(".slice-modes button").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".slice-modes button").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active"); state.areaMode = btn.dataset.mode;
-      if (state.selectedNode !== null) fetchNodeArea(state.selectedNode, state.thetaDeg); else drawWorld();
+
+  // Compact node action pill in Tab 1
+  if (el.napBtnNav) el.napBtnNav.onclick = () => { if (state.selectedNode !== null) triggerNavigate(state.selectedNode); };
+  if (el.napBtnClose) el.napBtnClose.onclick = () => selectNode(null);
+  if (el.napBtnTab2) el.napBtnTab2.onclick = () => loadCurrentIntoTab2();
+
+  // Staging Save / Discard controls
+  if (el.stagingSuffix) {
+    el.stagingSuffix.addEventListener("input", () => {
+      if (el.btnSaveStaged) el.btnSaveStaged.disabled = !el.stagingSuffix.value.trim();
+    });
+  }
+  if (el.btnSaveStaged) {
+    el.btnSaveStaged.onclick = async () => {
+      const suffix = (el.stagingSuffix?.value || "").trim();
+      if (!suffix) { alert("Inserisci un suffisso obbligatorio."); return; }
+      const info = await apiPost("/api/live/save", { suffix });
+      if (info && info.run_id) {
+        if (el.stagingSuffix) el.stagingSuffix.value = "";
+        state.hasUnsavedStaging = false;
+        state.savedReplayRunId = info.run_id;
+        syncButtons();
+        el.phaseText.textContent = `Run salvata: ${info.run_id}`;
+        await refreshReplayRuns(info.run_id);
+        await refreshSandboxReplayList();
+      }
     };
-  });
-  el.btnNavHere.onclick = () => { if (state.selectedNode !== null) triggerNavigate(state.selectedNode); };
-  el.btnClearSel.onclick = () => selectNode(null);
-  el.btnClearEdge.onclick = () => {
-    state.selectedEdge = null; state.edgeWallData = null; el.edgeBar.classList.add("hidden");
-    renderInspector(); drawAllExplore();
-  };
-  el.btnCrPrev.onclick = () => { state.crossingIdx--; syncEdgeStepper(); renderInspector(); drawWorld(); };
-  el.btnCrNext.onclick = () => { state.crossingIdx++; syncEdgeStepper(); renderInspector(); drawWorld(); };
-  el.chkAllRays.onchange = () => { state.showAllRays = el.chkAllRays.checked; drawWorld(); };
-  el.btnGradCentre.onclick = () => { el.lyrGrad.checked = true; state.gradStage = "centre"; fetchExploreGradient(); };
-  el.btnGradGate.onclick = () => { el.lyrGrad.checked = true; state.gradStage = "open_gate"; fetchExploreGradient(); };
+  }
+  if (el.btnDiscardStaged) {
+    el.btnDiscardStaged.onclick = async () => {
+      if (!confirm("Scartare definitivamente questa run non salvata?")) return;
+      try {
+        await apiFetch("/api/live/discard", { method: "DELETE" });
+        state.hasUnsavedStaging = false;
+        syncButtons();
+        el.phaseText.textContent = "Run di staging scartata.";
+      } catch (err) { alert(err.message); }
+    };
+  }
+
   el.lyrWalls.onchange = () => { fetchExploreWalls(); };
   el.lyrGrad.onchange = () => { fetchExploreGradient(); };
   el.btnClearCmp.onclick = () => { state.runHistory = []; renderCompareTable(); };
   document.querySelectorAll(".tab-btn").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
-  [el.lyrGraph, el.lyrTraj, el.lyrFov, el.lyrEst, el.lyrFrontiers, el.lyrGtGhost].forEach((cb) => (cb.onchange = drawAllExplore));
+  [el.lyrGraph, el.lyrTraj, el.lyrFov, el.lyrCamera, el.lyrEmpWalls, el.lyrOdom, el.lyrLidar, el.lyrFrontiers, el.lyrGtGhost, el.lyrFpHighlight].forEach((cb) => { if (cb) cb.onchange = drawAllExplore; });
 
   // ------------------------------------------------------------------ TAB 2: SANDBOX (COMPLETE GRAPH LAB)
   function stopSandboxAnim() {
@@ -2042,12 +2401,25 @@ import {
     const nEdges = (data.graph && data.graph.edges) ? data.graph.edges.length : 0;
     const nFib = (data.fibre_node_ids || []).length;
     const curCol = sbStateColor(data.current_node, data.current_view.visible.length);
+    const graphTag = data.source_mode && data.source_mode !== "procedural" ? "Grafo Ricostruito" : "Grafo GT";
+    const diffTxt = (data.gt_diff && data.source_mode !== "procedural")
+      ? ` (GT: ${data.gt_diff.gt_nodes_count}N/${data.gt_diff.gt_edges_count}E, mancanti: ${data.gt_diff.missing_nodes_count}N/${data.gt_diff.missing_edges_count}E)`
+      : "";
     el.sbStateCard.innerHTML =
       `<b>Stato <span style="padding:1px 7px;border-radius:999px;background:${sbRgbCss(curCol.vivid)};color:#ffffff;border:1.5px solid ${curCol.dark}">${escapeHtml(data.current_letter)}</span></b>` +
       `<span class="mono">V=${escapeHtml(vis)}</span>` +
       `<span class="mono">R=${escapeHtml(formatRelations(data.current_view))}</span>` +
-      `<span class="muted mono" style="margin-left:auto;font-size:10px">Grafo GT: ${nNodes}N/${nEdges}E • S¹: ${nFib} stati</span>` +
+      `<span class="muted mono" style="margin-left:auto;font-size:10px">${graphTag}: ${nNodes}N/${nEdges}E${diffTxt} • S¹: ${nFib} stati</span>` +
       (data.collided ? `<span style="color:#dc2626;font-weight:700">⚠ COLLISIONE</span>` : "");
+
+    // Sync Tab 2 source / compare_gt / walls switch badges
+    const isNonProc = data.source_mode && data.source_mode !== "procedural";
+    if (el.sbSourceBadge) {
+      el.sbSourceBadge.classList.toggle("hidden", !isNonProc);
+      if (isNonProc) el.sbSourceBadge.textContent = `${data.source_mode === "replay" ? "Replay" : "Live"}: ${data.source_label || data.source_run_id || ""}`;
+    }
+    if (el.sbCompareGtWrap) el.sbCompareGtWrap.classList.toggle("hidden", !isNonProc);
+    if (el.sbCompareGt) el.sbCompareGt.checked = Boolean(data.compare_gt);
 
     // Wall proximities bars
     el.sbProxList.innerHTML = (data.wall_proximities || []).slice(0, 10).map((it) => {
@@ -2436,6 +2808,12 @@ import {
       ? new Set(data.fibre_node_ids)
       : null;
 
+    const gtGhostArg = (data.compare_gt && data.gt_diff && (data.gt_diff.missing_gt_nodes?.length || data.gt_diff.missing_gt_edges?.length))
+      ? {
+          missing_nodes: data.gt_diff.missing_gt_nodes || [],
+          missing_edges: data.gt_diff.missing_gt_edges || [],
+        }
+      : null;
     state.sb.graphLayout = drawLayeredGraph(sgCtx, sbGraphCanvas, data.graph, {
       currentNode: data.current_node,
       selectedNode: sel.length >= 1 ? sel[0] : null,
@@ -2443,6 +2821,7 @@ import {
       selectedEdge: sel.length === 2 ? [sel[0], sel[1]] : null,
       highlightNodes: hlNodes,
       neighborNodes: neighSet,
+      gtGhost: gtGhostArg,
       nodeColorFn: (rn) => {
         const col = sbStateColor(rn.id, rn.level !== undefined ? rn.level : rn.view.visible.length);
         return { soft: sbRgbCss(col.soft, 0.85), vivid: sbRgbCss(col.vivid), dark: col.dark };
@@ -2554,10 +2933,10 @@ import {
     }
   });
 
-  // Variable-lock toggle buttons
-  document.querySelectorAll(".seg-btn").forEach((b) => {
+  // Variable-lock toggle buttons (scoped strictly to #sb-lock-seg!)
+  document.querySelectorAll("#sb-lock-seg .seg-btn").forEach((b) => {
     b.onclick = () => {
-      document.querySelectorAll(".seg-btn").forEach((x) => x.classList.remove("active"));
+      document.querySelectorAll("#sb-lock-seg .seg-btn").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.sb.lockMode = b.dataset.sbmode;
       if (state.sb.lockMode === "lock_theta") {
@@ -2568,6 +2947,86 @@ import {
       drawSandboxAll();
     };
   });
+
+  // Tab 2 Source selector (Procedural vs Replay Salvato), Compare GT, and Walls GT/EKF switch
+  async function refreshSandboxReplayList() {
+    if (!el.sbReplaySelect) return;
+    try {
+      const res = await apiFetch("/api/replay/runs");
+      const runs = res.runs || [];
+      el.sbReplaySelect.innerHTML = runs.length
+        ? runs.map((r) => `<option value="${escapeHtml(r.run_id)}">${escapeHtml(r.run_id)}</option>`).join("")
+        : `<option value="">(nessuna run salvata)</option>`;
+    } catch (_e) {}
+  }
+
+  async function applyLoadedSandbox(data) {
+    if (!data) return;
+    state.sb.initialized = true;
+    state.sb.selectedNodes = [];
+    state.sb.gradData = null;
+    state.sb.lastGradKey = "";
+    state.sb.animTrail = [];
+    state.sb.partitionCacheSig = "";
+    state.sb.partitionBorderKey = "";
+    state.sb.wallsOverlay = data.walls_overlay || null;
+    applySandboxData(data);
+    sbUpdateGradBar();
+    autoFitCam(state.sb.cam, data.world, sbCanvas);
+    await fetchSandboxOverlays(true);
+    drawSandboxAll();
+  }
+
+  async function loadCurrentIntoTab2() {
+    try {
+      let data = null;
+      if (state.exploreMode === "replay" && state.replay.runId) {
+        data = await apiPost("/api/sandbox/load_replay", { run_id: state.replay.runId });
+      } else {
+        data = await apiPost("/api/sandbox/load_live", {});
+      }
+      if (!data) return;
+      switchMainView("sandbox");
+      await applyLoadedSandbox(data);
+    } catch (err) {
+      alert(err.message || "Impossibile caricare in Tab 2.");
+    }
+  }
+
+  if (el.btnLoadTab2) el.btnLoadTab2.onclick = loadCurrentIntoTab2;
+
+  if (el.sbSourceSeg) {
+    el.sbSourceSeg.querySelectorAll(".seg-btn").forEach((b) => {
+      b.onclick = async () => {
+        el.sbSourceSeg.querySelectorAll(".seg-btn").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        const isRp = b.dataset.sbsource === "replay";
+        if (el.sbProcControls) el.sbProcControls.classList.toggle("hidden", isRp);
+        if (el.sbReplayControls) el.sbReplayControls.classList.toggle("hidden", !isRp);
+        if (isRp) await refreshSandboxReplayList();
+        else await sandboxInit();
+      };
+    });
+  }
+  if (el.sbReplayRefresh) el.sbReplayRefresh.onclick = refreshSandboxReplayList;
+  if (el.sbReplayLoad) {
+    el.sbReplayLoad.onclick = async () => {
+      const rid = el.sbReplaySelect?.value;
+      if (!rid) return;
+      const d = await apiPost("/api/sandbox/load_replay", { run_id: rid });
+      if (d) await applyLoadedSandbox(d);
+    };
+  }
+  if (el.sbCompareGt) {
+    el.sbCompareGt.onchange = async () => {
+      const d = await apiPost("/api/sandbox/wall_source", { compare_gt: el.sbCompareGt.checked });
+      if (d) {
+        state.sb.wallsOverlay = d.walls_overlay || state.sb.wallsOverlay;
+        applySandboxData(d);
+        drawSandboxAll();
+      }
+    };
+  }
   el.sbBackend.onchange = sandboxInit;
   el.sbNobj.onchange = sandboxInit;
   el.sbLayout.onchange = sandboxInit;
@@ -2689,9 +3148,12 @@ import {
     el.rpScrubber.max = String(maxC);
     el.rpScrubber.value = "0";
     state.world = data.world;
+    state.poseSource = (data.spec && data.spec.pose_source) || "oracle";
+    state.geometrySource = (data.spec && data.spec.geometry_source) || "oracle";
+    state.odomProfile = (data.spec && data.spec.odom_profile) || "zero";
     state.gtComparison = data.gt_comparison || null;
     state.selectedNode = null; state.selectedEdge = null;
-    el.sliceBar.classList.add("hidden"); el.edgeBar.classList.add("hidden");
+    if (el.nodeActionPill) el.nodeActionPill.classList.add("hidden");
     autoFitCam(state.cam, state.world, worldCanvas);
     seekReplayFrame(0);
     if (el.lyrWalls.checked) fetchExploreWalls();
@@ -2729,7 +3191,15 @@ import {
     rebuildGraphMaps();
     state.nodeMeta = cp.node_meta ? JSON.parse(JSON.stringify(cp.node_meta)) : {};
     state.edgeCrossings = cp.edge_crossings ? JSON.parse(JSON.stringify(cp.edge_crossings)) : {};
-    state.estPos = cp.est_pos ? { ...cp.est_pos } : {};
+    state.empiricalWalls = (state.replay.manifest && state.replay.manifest.final_empirical_walls) ? state.replay.manifest.final_empirical_walls : {};
+    state.odomPose = cp.odom_pose_world ? [...cp.odom_pose_world] : null;
+    state.odomTrajectory = state.odomPose ? [{ x: state.odomPose[0], y: state.odomPose[1] }] : [];
+    state.driftM = cp.drift_m ?? null;
+    state.driftRad = null;
+    state.maxDriftM = cp.max_drift_m ?? (cp.drift_m ?? null);
+    state.semanticWallErrM = cp.semantic_wall_err_m ?? null;
+    state.rangeScan = null;
+    state.visualObs = null;
     state.collisions = cp.collisions || 0;
     state.trajectory = [];
     state.potentialHistory = [];
@@ -2755,7 +3225,17 @@ import {
         if (ev.collided) state.collisions += 1;
         if (ev.controller_phase) state.controllerPhase = ev.controller_phase;
         if (ev.planned_path) state.plannedPath = ev.planned_path;
-        if (ev.est_pos) state.estPos = ev.est_pos;
+        if (ev.odom_pose_world) {
+          state.odomPose = ev.odom_pose_world;
+          state.odomTrajectory.push({ x: ev.odom_pose_world[0], y: ev.odom_pose_world[1] });
+        }
+        if (ev.drift_m !== undefined) {
+          state.driftM = ev.drift_m;
+          state.maxDriftM = state.maxDriftM === null ? ev.drift_m : Math.max(state.maxDriftM, ev.drift_m);
+        }
+        if (ev.semantic_wall_err_m !== undefined) state.semanticWallErrM = ev.semantic_wall_err_m;
+        if (ev.range_scan) state.rangeScan = ev.range_scan;
+        if (ev.visual_obs) state.visualObs = ev.visual_obs;
         if (ev.frontier_candidates) state.frontierCandidates = ev.frontier_candidates;
         state.trajectory.push({ x: ev.pose[0], y: ev.pose[1], phase: ev.phase === "nav" ? "nav" : "explore", collided: !!ev.collided });
         if (ev.phase === "nav" && ev.potential !== undefined) {
@@ -2829,11 +3309,24 @@ import {
   el.rpBtnRefresh.onclick = () => refreshReplayRuns(state.replay.runId);
   el.rpBtnRename.onclick = async () => {
     if (!state.replay.runId || !state.replay.manifest) return;
-    const newLbl = prompt("Nuova label per questa run (il timestamp verrà preservato):", state.replay.manifest.label);
+    const newLbl = prompt("Nuovo suffisso per questa run (YYYYMMDD_HHMMSS preservato):", state.replay.manifest.label);
     if (!newLbl || !newLbl.trim()) return;
     const info = await apiPost("/api/replay/rename", { run_id: state.replay.runId, new_label: newLbl.trim() });
     if (info && info.run_id) await refreshReplayRuns(info.run_id);
   };
+  if (el.rpBtnDelete) {
+    el.rpBtnDelete.onclick = async () => {
+      if (!state.replay.runId) return;
+      if (!confirm(`Eliminare definitivamente la run '${state.replay.runId}'?`)) return;
+      try {
+        await apiFetch(`/api/replay/run/${encodeURIComponent(state.replay.runId)}`, { method: "DELETE" });
+        state.replay.runId = null;
+        state.replay.manifest = null;
+        await refreshReplayRuns();
+        await refreshSandboxReplayList();
+      } catch (err) { alert(err.message); }
+    };
+  }
   el.rpBtnReset.onclick = () => { stopReplayPlay(); seekReplayFrame(0); };
   el.rpBtnBack10.onclick = () => { stopReplayPlay(); seekReplayFrame(state.replay.cursor - 10); };
   el.rpBtnBack1.onclick = () => { stopReplayPlay(); seekReplayFrame(state.replay.cursor - 1); };
@@ -2856,6 +3349,43 @@ import {
     el.nobj.max = isP3d ? "3" : "10";
     if (isP3d && Number(el.nobj.value) > 3) el.nobj.value = "3";
   }
+  function syncLocalControls(autoPairGeom = false) {
+    if (!el.poseSource || !el.geomSource) return;
+    if (autoPairGeom) {
+      el.geomSource.value = el.poseSource.value === "odom" ? "egocentric_image" : "oracle";
+    }
+    const isOdom = el.poseSource.value === "odom";
+    const isEgo = el.geomSource.value === "egocentric_image";
+    const isLocalAny = isOdom || isEgo;
+    if (autoPairGeom && isOdom && el.explorer.value !== "egocentric_frontier") {
+      el.explorer.value = "egocentric_frontier";
+    }
+    const oracleOpt = Array.from(el.explorer.options).find((o) => o.value === "oracle_upper_bound");
+    if (oracleOpt) {
+      oracleOpt.disabled = isLocalAny;
+      if (isLocalAny && el.explorer.value === "oracle_upper_bound") {
+        el.explorer.value = "egocentric_frontier";
+        el.phaseText.textContent = "Modalità Egocentrica: 'Oracle Upper Bound' disabilitato → selezionato Egocentric Frontier.";
+      }
+    }
+  }
+  if (el.poseSource) el.poseSource.onchange = () => syncLocalControls(true);
+  if (el.geomSource) el.geomSource.onchange = () => syncLocalControls(false);
+  if (el.explorer) el.explorer.onchange = () => {
+    if (!el.poseSource || !el.geomSource) return;
+    if (el.explorer.value === "egocentric_frontier") {
+      if (el.poseSource.value === "oracle" && el.geomSource.value === "oracle") {
+        el.poseSource.value = "odom";
+        el.geomSource.value = "egocentric_image";
+      }
+    } else if (el.explorer.value === "nbv_set_cover" || el.explorer.value === "oracle_upper_bound") {
+      el.poseSource.value = "oracle";
+      el.geomSource.value = "oracle";
+    }
+    syncLocalControls(false);
+  };
+  syncLocalControls(false);
+
   el.backend.onchange = syncOcc3dState; syncOcc3dState();
   window.addEventListener("resize", () => {
     if (state.activeView === "explore") { if (!state.cam.userMoved && state.world) autoFitCam(state.cam, state.world, worldCanvas); drawAllExplore(); }
@@ -2871,7 +3401,49 @@ import {
       }
       drawAllExplore();
     }
+    if (cfg && cfg.sensor && el.kMax) {
+      const kv = cfg.sensor.max_visible_objects;
+      el.kMax.value = kv && Number(kv) > 0 ? String(kv) : "";
+    }
+    if (cfg && cfg.odometry && Array.isArray(cfg.odometry.profiles) && el.odomProfile) {
+      const prev = el.odomProfile.value;
+      el.odomProfile.innerHTML = cfg.odometry.profiles
+        .map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`)
+        .join("");
+      if (cfg.odometry.profiles.includes(prev)) el.odomProfile.value = prev;
+      else if (cfg.odometry.default_profile) el.odomProfile.value = cfg.odometry.default_profile;
+    }
   });
+  // Wire Charts Modal & Batch Modal (ES modules)
+  const chartsModal = createChartsModal({
+    apiFetch,
+    getPalette: () => ({ palopoli_blue: PALETTE.blue, idra_red: PALETTE.red }),
+    getActiveContext: () => ({
+      mode: "single",
+      runId: state.exploreMode === "replay" && state.replay.runId ? state.replay.runId : "__live__",
+    }),
+  });
+  const batchModal = createBatchModal({
+    apiFetch,
+    onBatchSaved: async (suite) => {
+      el.phaseText.textContent = `Batch salvato: ${suite.suite_id} (${suite.n_runs} run)`;
+      await refreshReplayRuns();
+      await refreshSandboxReplayList();
+      chartsModal.refreshRuns();
+    },
+    onOpenBatchCharts: (suiteId) => {
+      chartsModal.open({ mode: "suite", sourceId: suiteId, tab: "versions" });
+    },
+    onStatusChange: (st) => {
+      if (!el.btnOpenBatch) return;
+      el.btnOpenBatch.textContent = st && st.state === "running"
+        ? `🧪 Batch ${st.completed}/${st.total}`
+        : "🧪 Batch";
+    },
+  });
+  if (el.btnOpenCharts) el.btnOpenCharts.onclick = () => chartsModal.open();
+  if (el.btnOpenBatch) el.btnOpenBatch.onclick = () => batchModal.open();
+
   connectWs();
   drawAllExplore();
 })();

@@ -15,12 +15,15 @@ import numpy as np
 import yaml
 
 from core_types import MovementCommand
+from v3.config import RangeSensorCfg
 from v3.ports import Obstacle, OccluderAABB3D
+from v3.range_sensor import raycast_2d_scan
 from v3.types import (
     ConeSensorConfig,
     KinematicsMode,
     ObstacleBox,
     Pose2D,
+    RangeScan,
     RoomBounds,
     VelocityCmd,
     wrap_angle,
@@ -213,3 +216,46 @@ class Panda3DEnv:
 
     def get_camera_z(self) -> float:
         return float(self.world_state.agent.position[2]) + _CAMERA_Z_OFFSET
+
+    # ------------------------------------------------------------------ LocalRangeSensor factory
+
+    def make_range_sensor(
+        self,
+        cfg: Optional[RangeSensorCfg] = None,
+        seed: int = 0,
+    ) -> "Panda3DRangeSensor":
+        """Create a body-frame 2D rangefinder adapter matching WorldState.collides_2d."""
+        return Panda3DRangeSensor(self, cfg=cfg, seed=seed)
+
+
+class Panda3DRangeSensor:
+    """Body-frame LocalRangeSensor adapter wrapping Panda3DEnv (exposes zero global coords)."""
+
+    def __init__(
+        self,
+        env: Panda3DEnv,
+        cfg: Optional[RangeSensorCfg] = None,
+        seed: int = 0,
+    ) -> None:
+        self._env = env
+        self._cfg = cfg if cfg is not None else RangeSensorCfg()
+        self._rng = np.random.default_rng(int(seed)) if self._cfg.noise_std > 0.0 else None
+
+    @property
+    def max_range(self) -> float:
+        return float(self._cfg.max_range)
+
+    def _collision_boxes_as_obstacles(self) -> list[ObstacleBox]:
+        return [
+            ObstacleBox(name=f"cbox_{i}", min_x=b[0], max_x=b[1], min_y=b[2], max_y=b[3])
+            for i, b in enumerate(self._env.world_state.collision_boxes)
+        ]
+
+    def scan(self) -> RangeScan:
+        return raycast_2d_scan(
+            pose=self._env.get_pose(),
+            obstacles=self._collision_boxes_as_obstacles(),
+            room_bounds=self._env.get_room_bounds(),
+            cfg=self._cfg,
+            rng=self._rng,
+        )

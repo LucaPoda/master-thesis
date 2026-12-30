@@ -105,8 +105,8 @@ def test_experiment_runner_replay_subtasks_and_rename(tmp_path: Path):
     assert res["total_collisions"] == 0
     run_id = res["run_id"]
     ts = res["timestamp"]
-    assert run_id.startswith("test_baseline__")
-    assert run_id.endswith(ts)
+    assert run_id.startswith(f"{ts}__")
+    assert run_id.endswith("__test_baseline")
 
     store = ReplayStore(runs_dir=runs_dir)
     manifest = store.load_manifest(run_id)
@@ -129,10 +129,10 @@ def test_experiment_runner_replay_subtasks_and_rename(tmp_path: Path):
     assert st_nav1["initial_checkpoint"]["graph"]["nodes"]
     assert len(st_nav1["events"]) > 0
 
-    # Rename preserves original timestamp suffix!
+    # Rename preserves original timestamp prefix!
     ren = store.rename_run(run_id, "Esperimento Pulito")
-    assert ren["run_id"].startswith("esperimento_pulito__")
-    assert ren["run_id"].endswith(ts)
+    assert ren["run_id"].startswith(f"{ts}__")
+    assert ren["run_id"].endswith("__esperimento_pulito")
     assert ren["label"] == "Esperimento Pulito"
     assert store.load_manifest(ren["run_id"])["label"] == "Esperimento Pulito"
 
@@ -244,8 +244,8 @@ def test_web_ui_config_and_replay_endpoints(tmp_path: Path):
         )
         assert code == 200
         ren = json.loads(renbody)
-        assert ren["run_id"].startswith("replay_renamed__")
-        assert ren["run_id"].endswith(ts)
+        assert ren["run_id"].startswith(f"{ts}__")
+        assert ren["run_id"].endswith("__replay_renamed")
         assert ren["label"] == "Replay Renamed"
 
         # Ensure ES module is served with JS content-type
@@ -275,7 +275,7 @@ def test_live_session_save_replay_roundtrip(tmp_path: Path):
             }
         )
         run_id = start_resp["saved_replay_run_id"]
-        assert run_id and run_id.startswith("live_saved_smoke__")
+        assert run_id and run_id.endswith("__live_saved_smoke")
         assert mgr.wait_until_idle(timeout=30.0)
         st = mgr.get_status()
         assert st["status"] == "done"
@@ -301,3 +301,64 @@ def test_live_session_save_replay_roundtrip(tmp_path: Path):
         assert len(nav1["events"]) > 0
     finally:
         mgr.close()
+
+
+def test_replay_local_mode_contains_v31a_telemetry_and_oracle_stays_clean(tmp_path: Path):
+    runs_dir = tmp_path / "runs"
+    runner = ExperimentRunner(runs_dir=runs_dir)
+    store = ReplayStore(runs_dir=runs_dir)
+
+    # 1. Egocentric image-space replay (zero persistent centroids)
+    sp_loc = RunSpec(
+        backend="2d",
+        n_objects=2,
+        seed=0,
+        explorer="egocentric_frontier",
+        controller="clf_cbf",
+        kinematics="holonomic",
+        pose_source="odom",
+        geometry_source="egocentric_image",
+        odom_profile="realistic",
+        nav_k=1,
+        label="Egocentric Mode Replay",
+    )
+    res_loc = runner.run_single(sp_loc, save_replay=True)
+    rid_loc = res_loc["run_id"]
+    m_loc = store.load_manifest(rid_loc)
+    assert m_loc["world"]["start_world_pose"] is not None
+    assert m_loc["spec"]["pose_source"] == "odom"
+    assert m_loc["spec"]["geometry_source"] == "egocentric_image"
+    st_exp = store.load_subtask(rid_loc, "explore")
+    frames = [e for e in st_exp["events"] if e["type"] == "frame"]
+    assert len(frames) > 5
+    assert any("odom_pose_world" in f for f in frames)
+    assert any("drift_m" in f and f["drift_m"] > 0.0 for f in frames)
+    assert any("visual_obs" in f for f in frames)
+    assert any("range_scan" in f and len(f["range_scan"]["ranges"]) == 72 for f in frames)
+
+    # True robot pose in Replay stays strictly inside room bounds (world frame!)
+    rb = m_loc["world"]["room_bounds"]
+    for f in frames:
+        px, py = f["pose"][0], f["pose"][1]
+        assert rb["min_x"] <= px <= rb["max_x"]
+        assert rb["min_y"] <= py <= rb["max_y"]
+
+    # 2. Oracle v3.0 replay remains clean (no odom/cov/lidar bloat)
+    sp_ora = RunSpec(
+        backend="2d",
+        n_objects=2,
+        seed=0,
+        explorer="nbv_set_cover",
+        controller="clf_cbf",
+        kinematics="holonomic",
+        nav_k=1,
+        label="Oracle Replay",
+    )
+    res_ora = runner.run_single(sp_ora, save_replay=True)
+    st_ora = store.load_subtask(res_ora["run_id"], "explore")
+    ora_frames = [e for e in st_ora["events"] if e["type"] == "frame"]
+    assert ora_frames
+    assert all("odom_pose_world" not in f for f in ora_frames)
+    assert all("range_scan" not in f for f in ora_frames)
+    assert all("est_cov" not in f for f in ora_frames)
+

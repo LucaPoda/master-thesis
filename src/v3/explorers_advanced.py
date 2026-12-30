@@ -105,6 +105,10 @@ class _MetricFreeExplorerBase:
     def _est_dict(self, est_pos: dict[str, tuple[float, float]]) -> dict[str, list[float]]:
         return {k: [round(v[0], 3), round(v[1], 3)] for k, v in est_pos.items()}
 
+    def _sync_est_pos(self, agent: Any, est_pos: dict[str, tuple[float, float]]) -> None:
+        """No-op hook retained for legacy explorer subclasses (zero centroid estimator in runtime)."""
+        _ = (agent, est_pos)
+
     def _sweep_and_update(
         self,
         agent: Any,
@@ -113,7 +117,7 @@ class _MetricFreeExplorerBase:
     ) -> list[Any]:
         i0 = len(agent.trace) - 1
         arcs = run_sweep(agent)
-        pos = agent.env.get_pose().position
+        pos = agent.get_pose().position
         self._geom._update_bearing_estimates(pos, agent.trace[i0:], agent.graph, rays, est_pos)
         return arcs
 
@@ -146,7 +150,7 @@ class _MetricFreeExplorerBase:
         bump_points: Optional[list[tuple[float, float]]] = None,
     ) -> None:
         """Initial sweep, empty-space spiral search, single-landmark orbit, and parallax triangulation."""
-        origin = agent.env.get_pose().position
+        origin = agent.get_pose().position
         visited_stations.append(origin)
         self._sweep_and_update(agent, rays, est_pos)
         self._emit_reasoning(
@@ -177,14 +181,14 @@ class _MetricFreeExplorerBase:
                 clearance=self.min_obstacle_clearance,
                 bump_points=bump_points,
             )
-            visited_stations.append(agent.env.get_pose().position)
+            visited_stations.append(agent.get_pose().position)
             self._sweep_and_update(agent, rays, est_pos)
 
         # Stage 2: single-landmark approach + orbit to triangulate and uncover nearby landmarks
         if len(est_pos) == 1:
             oid0 = next(iter(est_pos.keys()))
             if len(rays.get(oid0, ())) < 2 and rays.get(oid0):
-                cur_xy = agent.env.get_pose().position
+                cur_xy = agent.get_pose().position
                 phi = rays[oid0][-1][1]
                 step_d = min(1.65, 0.42 * self.r_max_est)
                 ang = phi + math.radians(32.0)
@@ -202,13 +206,13 @@ class _MetricFreeExplorerBase:
                     clearance=self._effective_clearance(est_pos, rays),
                     bump_points=bump_points,
                 )
-                visited_stations.append(agent.env.get_pose().position)
+                visited_stations.append(agent.get_pose().position)
                 self._sweep_and_update(agent, rays, est_pos)
 
         if len(est_pos) == 1:
             oid0 = next(iter(est_pos.keys()))
             ox0, oy0 = est_pos[oid0]
-            cur_xy = agent.env.get_pose().position
+            cur_xy = agent.get_pose().position
             ang0 = math.atan2(cur_xy[1] - oy0, cur_xy[0] - ox0)
             r_orb = min(self.r_max_est - 0.75, max(self.r_min_est + 0.90, 2.25))
             for step_i in range(1, 6):
@@ -230,7 +234,7 @@ class _MetricFreeExplorerBase:
                     clearance=self._effective_clearance(est_pos, rays),
                     bump_points=bump_points,
                 )
-                visited_stations.append(agent.env.get_pose().position)
+                visited_stations.append(agent.get_pose().position)
                 self._sweep_and_update(agent, rays, est_pos)
 
         if len(est_pos) == 1:
@@ -249,7 +253,7 @@ class _MetricFreeExplorerBase:
                     clearance=self._effective_clearance(est_pos, rays),
                     bump_points=bump_points,
                 )
-                visited_stations.append(agent.env.get_pose().position)
+                visited_stations.append(agent.get_pose().position)
                 self._sweep_and_update(agent, rays, est_pos)
 
         # Stage 3: ensure discovered objects have >= 2 intersecting bearing rays WITHOUT
@@ -257,9 +261,10 @@ class _MetricFreeExplorerBase:
         bp_attempts = 0
         while est_pos and any(len(rays.get(oid, ())) < 2 for oid in est_pos) and bp_attempts < 3:
             bp_attempts += 1
-            cur_xy = agent.env.get_pose().position
-            missing_oids = [oid for oid in est_pos if len(rays.get(oid, ())) < 2 and rays.get(oid)]
-            mean_phi = _circular_mean([rays[oid][-1][1] for oid in (missing_oids or list(est_pos)) if rays.get(oid)])
+            cur_xy = agent.get_pose().position
+            missing_oids = [oid for oid in est_pos if len(rays.get(oid, ())) < 2]
+            ang_list = [rays[oid][-1][1] for oid in (missing_oids or list(est_pos)) if rays.get(oid)]
+            mean_phi = _circular_mean(ang_list) if ang_list else 0.0
             step_d = 1.30
             turn_off = math.radians(90.0 if bp_attempts == 1 else 55.0)
             best_bp: Optional[tuple[float, float]] = None
@@ -287,14 +292,14 @@ class _MetricFreeExplorerBase:
                 clearance=self._effective_clearance(est_pos, rays),
                 bump_points=bump_points,
             )
-            visited_stations.append(agent.env.get_pose().position)
+            visited_stations.append(agent.get_pose().position)
             self._sweep_and_update(agent, rays, est_pos)
 
         # Optional perimeter step around the centroid (NEVER cut through the coarse 2-ray cluster!)
         if check_opposite_side and len(est_pos) >= 2:
             cx = sum(p[0] for p in est_pos.values()) / len(est_pos)
             cy = sum(p[1] for p in est_pos.values()) / len(est_pos)
-            cur_xy = agent.env.get_pose().position
+            cur_xy = agent.get_pose().position
             dx0, dy0 = cur_xy[0] - cx, cur_xy[1] - cy
             ang0 = math.atan2(dy0, dx0)
             r_cur = math.hypot(dx0, dy0)
@@ -315,7 +320,7 @@ class _MetricFreeExplorerBase:
                         clearance=max(eff_clr, 0.85),
                         bump_points=bump_points,
                     )
-                    visited_stations.append(agent.env.get_pose().position)
+                    visited_stations.append(agent.get_pose().position)
                     self._sweep_and_update(agent, rays, est_pos)
                     cx = sum(p[0] for p in est_pos.values()) / len(est_pos)
                     cy = sum(p[1] for p in est_pos.values()) / len(est_pos)
@@ -338,18 +343,21 @@ class _MetricFreeExplorerBase:
         bump_points: Optional[list[tuple[float, float]]] = None,
         clr: Optional[float] = None,
     ) -> bool:
+        self._sync_est_pos(agent, est_pos)
         eff_clr = self.min_obstacle_clearance if clr is None else clr
         avoid_pts = self._avoid_pts(est_pos, bump_points)
         if not _safe_transit(
             agent, qs, avoid_points=avoid_pts, clearance=eff_clr, bump_points=bump_points
         ):
+            self._sync_est_pos(agent, est_pos)
             return False
         for dth in (0.0, -0.05, 0.05):
             if _edge_present_views(agent.graph, zu, zv):
+                self._sync_est_pos(agent, est_pos)
                 return True
-            cur_th = agent.env.get_pose().theta
+            cur_th = agent.get_pose().theta
             agent.rotate(wrap_angle(th + dth - cur_th))
-            pnow = agent.env.get_pose()
+            pnow = agent.get_pose()
             dir_xy = (sign_dir * math.cos(pnow.theta), sign_dir * math.sin(pnow.theta))
             safe_d = _clamp_ray_to_avoid(
                 pnow.position, dir_xy, probe_d, avoid_pts, clearance=eff_clr
@@ -357,15 +365,17 @@ class _MetricFreeExplorerBase:
             if safe_d > 0.03:
                 col0 = agent.collision_count
                 moved = agent.translate(sign_dir * safe_d, until_event=True)
-                if agent.collision_count > col0:
-                    _record_bump_point(agent, bump_points)
-                    agent.translate(-min(0.20, max(0.05, abs(moved))) * (1.0 if moved >= 0.0 else -1.0))
+                if agent.collision_count > col0 or getattr(agent, "last_proximity_stop", False):
+                    _record_bump_point(agent, bump_points, sign_x=sign_dir)
+                    if abs(moved) > 0.02:
+                        agent.translate(-min(0.20, max(0.05, abs(moved))) * (1.0 if moved >= 0.0 else -1.0))
                     break
                 if _edge_present_views(agent.graph, zu, zv):
+                    self._sync_est_pos(agent, est_pos)
                     return True
                 if abs(moved) < safe_d - 0.03:
                     extra = _clamp_ray_to_avoid(
-                        agent.env.get_pose().position,
+                        agent.get_pose().position,
                         dir_xy,
                         0.14,
                         avoid_pts,
@@ -374,13 +384,17 @@ class _MetricFreeExplorerBase:
                     if extra > 0.02:
                         col1 = agent.collision_count
                         m_ex = agent.translate(sign_dir * extra)
-                        if agent.collision_count > col1:
-                            _record_bump_point(agent, bump_points)
-                            agent.translate(-min(0.14, max(0.02, abs(m_ex))) * (1.0 if m_ex >= 0.0 else -1.0))
+                        if agent.collision_count > col1 or getattr(agent, "last_proximity_stop", False):
+                            _record_bump_point(agent, bump_points, sign_x=sign_dir)
+                            if abs(m_ex) > 0.02:
+                                agent.translate(-min(0.14, max(0.02, abs(m_ex))) * (1.0 if m_ex >= 0.0 else -1.0))
                             break
                     if _edge_present_views(agent.graph, zu, zv):
+                        self._sync_est_pos(agent, est_pos)
                         return True
-                agent.translate(-moved)
+                if abs(moved) > 1e-6:
+                    agent.translate(-moved)
+        self._sync_est_pos(agent, est_pos)
         return _edge_present_views(agent.graph, zu, zv)
 
     def _execute_port_closure(
@@ -395,7 +409,10 @@ class _MetricFreeExplorerBase:
         """Close all remaining unlinked 1-wall edges via targeted crossings."""
         attempts = 0
         budget = self.max_wall_attempts if max_attempts is None else int(max_attempts)
+        reanchor_sweeps = 0
+        consecutive_misses = 0
         for _pass in range(3):
+            self._sync_est_pos(agent, est_pos)
             missing = self._geom._find_missing_single_wall_pairs(agent.graph)
             if not missing or attempts >= budget:
                 break
@@ -403,6 +420,7 @@ class _MetricFreeExplorerBase:
             for u, v, w in missing:
                 if agent.graph.has_edge(u, v) or attempts >= budget:
                     continue
+                self._sync_est_pos(agent, est_pos)
                 zu, zv = agent.graph.view_of(u), agent.graph.view_of(v)
                 u_let, v_let = agent.graph.node_letter(u), agent.graph.node_letter(v)
                 eff_clr = self._effective_clearance(est_pos, rays)
@@ -426,6 +444,9 @@ class _MetricFreeExplorerBase:
                         agent, zu, zv, qs, th, sign_dir, pd, est_pos, bump_points=bump_points, clr=eff_clr
                     ):
                         made_progress = True
+                        consecutive_misses = 0
+                    else:
+                        consecutive_misses += 1
                 else:
                     q_cone = self._geom._plan_visibility_cone_station(zu, zv, w.a, est_pos)
                     if q_cone is not None:
@@ -564,7 +585,7 @@ class LandmarkOrbitExplorer(_MetricFreeExplorerBase):
                 rings = [(r_in, 18), (r_out, 12)]
 
             for ring_idx, (rad, n_wp) in enumerate(rings):
-                cur_xy = agent.env.get_pose().position
+                cur_xy = agent.get_pose().position
                 ang0 = math.atan2(cur_xy[1] - cy, cur_xy[0] - cx)
                 avoid_pts = list(est_pos.values())
                 sweep_every = max(3, n_wp // 4)
@@ -591,11 +612,11 @@ class LandmarkOrbitExplorer(_MetricFreeExplorerBase):
                         bump_points=bump_points,
                     )
                     # Turn toward centroid so continuous orbit keeps landmarks framed and crosses R2/R3 walls
-                    pnow = agent.env.get_pose()
+                    pnow = agent.get_pose()
                     look_th = math.atan2(cy - pnow.y, cx - pnow.x)
                     agent.rotate(wrap_angle(look_th - pnow.theta))
                     if j % sweep_every == 0:
-                        visited_stations.append(agent.env.get_pose().position)
+                        visited_stations.append(agent.get_pose().position)
                         self._sweep_and_update(agent, rays, est_pos)
                         avoid_pts = self._avoid_pts(est_pos, bump_points)
                         cx = sum(p[0] for p in est_pos.values()) / len(est_pos)
@@ -688,7 +709,7 @@ class UnexploredPortExplorer(_MetricFreeExplorerBase):
             if len(est_pos) < 2:
                 break
             known_objs = sorted(est_pos.keys())
-            cur_xy = agent.env.get_pose().position
+            cur_xy = agent.get_pose().position
             # Gather all candidate open 1-wall ports from discovered nodes
             candidates: list[tuple[int, float, View, View, Any]] = []
             seen_local: set[frozenset[tuple]] = set()
@@ -890,7 +911,7 @@ class TopometricNBVExplorer(_MetricFreeExplorerBase):
             plan = build_exact_arrangement_plan(
                 objects=est_snap,
                 sensor_config=sc_est,
-                start_pose=agent.env.get_pose(),
+                start_pose=agent.get_pose(),
                 obstacles=synth_obs,
                 robot_radius=0.0,
             )
@@ -924,7 +945,7 @@ class TopometricNBVExplorer(_MetricFreeExplorerBase):
             replan_needed = False
 
             for _step in range(cover_budget):
-                cur_xy = agent.env.get_pose().position
+                cur_xy = agent.get_pose().position
                 eff_clr = self._effective_clearance(est_pos, rays)
                 best_score = 0.0
                 best_area = -1.0
@@ -968,7 +989,7 @@ class TopometricNBVExplorer(_MetricFreeExplorerBase):
                     clearance=eff_clr,
                     bump_points=bump_points,
                 ):
-                    visited_stations.append(agent.env.get_pose().position)
+                    visited_stations.append(agent.get_pose().position)
                     self._sweep_and_update(agent, rays, est_pos)
                     if self._max_est_shift(est_snap, est_pos) > 0.12 and round_idx < max_rounds - 1:
                         replan_needed = True
@@ -985,7 +1006,7 @@ class TopometricNBVExplorer(_MetricFreeExplorerBase):
                 max_cross = max(60, min(260, len(remaining_keys) + 20))
                 cross_done = 0
                 while remaining_keys and cross_done < max_cross:
-                    cur_xy = agent.env.get_pose().position
+                    cur_xy = agent.get_pose().position
                     eff_clr = self._effective_clearance(est_pos, rays)
                     best_opt = None
                     best_ek = None
@@ -1028,6 +1049,7 @@ class TopometricNBVExplorer(_MetricFreeExplorerBase):
                     self._safe_wall_cross(
                         agent, zu, zv, qs, th, sign_dir, pd, est_pos, bump_points=bump_points, clr=eff_clr
                     )
+                    self._sync_est_pos(agent, est_pos)
                     if self._max_est_shift(est_snap, est_pos) > 0.12 and round_idx < max_rounds - 1:
                         replan_needed = True
                         break

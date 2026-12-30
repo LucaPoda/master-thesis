@@ -1,0 +1,35 @@
+\section{Introduction and Motivation}
+\label{sec:intro}
+
+Classical mobile-robot Simultaneous Localization and Mapping (SLAM) represents an environment as a continuous metric object: a point cloud, an occupancy grid, or a vector of Cartesian landmark coordinates. Although remarkably successful in structured surveying tasks, metric SLAM carries three well-known structural burdens: continuous odometric drift must be continuously corrected, global loop closure operates over high-dimensional metric poses, and semantic meaning (what objects exist and how they relate to one another) is typically layered onto the map only after geometry has already been reconstructed.
+
+The \emph{Semantic States} framework---developed at IDRA Lab (University of Trento) by Prof.\ Luigi Palopoli---inverts this hierarchy. Rather than asking \emph{``where am I in Cartesian coordinates?''}, the robot asks \emph{``which objects are currently in my field of view, and how are they ordered relative to my camera?''}. Every node of the resulting map is an equivalence class of camera poses sharing the same qualitative observation, and every edge is a physical visual or relational event (an object entering the cone, or two objects swapping left/right or front/back order). This paradigm connects classic qualitative landmark navigation \citep{levitt1990qualitative} and computer-vision aspect graphs \citep{koenderink1979internal} with modern open-vocabulary detectors and Vision-Language Models (VLMs), which finally make reliable semantic landmark recognition feasible on mobile robots.
+
+\subsection{The Physical-Time Bottleneck}
+
+The thesis project follows a disciplined, incremental roadmap:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{\texttt{v3.0} (Exact Baseline):} noise-free qualitative perception, exact algebraic ground truth, smooth $\SE$ analytical wall barriers, safe CLF-CBF-QP control, and Panda3D 3D simulation with occlusion diagnostics.
+  \item \textbf{\texttt{v3.1} (Uncertainty and Egocentric Control):} noisy perception, temporal hysteresis filtering, Bayesian state resolution, and a fully egocentric image-based controller with zero persistent landmark centroids in runtime control.
+  \item \textbf{QSR-Guided Active Exploration (This Report):} theoretical formalization and on-paper algorithm design for replacing exhaustive frontier traversal with combinatorial inference, active information-seeking probing, and lazy on-demand verification, \emph{before} any new production code is written.
+  \item \textbf{\texttt{v3.2} (Real Perception and Robot Transfer):} connecting real RGB sensors (\texttt{YOLOE} and/or compact VLMs), optionally augmented with ephemeral temporal-stereo / motion-parallax depth estimation.
+\end{itemize}
+
+Empirical benchmarks from the \texttt{v3.0} and \texttt{v3.1} pipelines demonstrate that metric-free qualitative mapping and navigation are genuinely viable, achieving $100\%$ navigation success and zero collisions. However, they also expose a decisive practical limitation: \textbf{the bottleneck is not CPU compute, it is physical exploration time.} Graph search (Dijkstra) over $100$--$200$ nodes finishes in microseconds, yet physically steering a robot into every single cell of the pose-space arrangement requires roughly $16$--$24\,\mathrm{min}$ of real time for $3$ objects, $33$--$37\,\mathrm{min}$ for $4$ objects (even after truncating to \texttt{Top-3} nearest landmarks), $49$--$50\,\mathrm{min}$ for $5$ objects, and over an hour for $6$ objects. On a real robot in a laboratory, iterating on exhaustive exploration for more than $2$--$3$ objects is simply impractical.
+
+\subsection{Central Idea and Epistemological Discipline}
+
+At the heart of this report lies a simple geometric observation: \textbf{the Euclidean plane is extraordinarily rigid.} When $n$ objects sit fixed on the floor, a naive observer reading two permutations (\texttt{left\_of} and \texttt{in\_front\_of}) might imagine $(n!)^2$ possible relational states---$518{,}400$ for just $6$ objects. In reality, because the camera moves on a two-dimensional plane, over $99.9\%$ of those combinations are \emph{mathematically impossible} at $n=6$. If the robot exploits these structural constraints from a short initial tour, it can infer unvisited states, discard impossible ones a priori, send targeted probes only to resolve genuine ambiguities, and verify inferred transitions lazily during actual navigation.
+
+To keep the theory scientifically transparent, every major claim in this report is explicitly tagged with one of three epistemological markers:
+\begin{itemize}[leftmargin=1.8em]
+  \item \litbadge{} --- theorems, definitions, and results rigorously established in peer-reviewed literature (all $48$ verified references appear in \texttt{references.bib} and are grouped by research strand in Section~\ref{sec:strands}).
+  \item \adaptbadge{} --- exact corollaries, algebraic translations, and counts specialized to the \emph{Semantic States} pose space $\SE$, truncated cone sensor, and $(\cV, \pi, \kappa)$ observation model.
+  \item \thesisbadge{} --- original open hypotheses, architectural designs, and empirical claims of this thesis that require formal proof in full generality or experimental validation.
+\end{itemize}
+
+\subsection{Inline Citation Convention and Report Roadmap}
+
+To keep the prose readable like a draft thesis chapter rather than a catalog of brackets, the narrative discusses \emph{research strands} conceptually and cites only key landmark anchor papers inline; the full set of $48$ verified references is systematically organized by strand in Section~\ref{sec:strands}.
+
+The remainder of the report proceeds as follows: Sections~\ref{sec:semantic_states} and~\ref{sec:walls} review the \emph{Semantic States} geometry, base-plus-fiber structure, analytical signed barriers, and gradient funnel control. Section~\ref{sec:bottleneck} diagnoses the physical-time wall, sliver cells, and the Nyquist spatial threshold, motivating stratified salience and minimal navigable backbones. Section~\ref{sec:qsr_geometry} uncovers the exact combinatorial geometry of \texttt{left\_of}, \texttt{in\_front\_of}, their joint overlay, and the $\SE$ visibility fiber. Section~\ref{sec:inference} formalizes the central research hypothesis $H_{\mathrm{QSR}}$, the Two-Level architecture, the Version Space $\cH_t$, Euclidean realizability constraints \texttt{V1--V5} (including three proved cross-relation theorems), and complete worked analyses for $n=3$ and $n=4$. Section~\ref{sec:active} develops active information-seeking probing, scalability via QCN plus a Sequential Monte Carlo hypothesis committee in shape space, noisy Bayesian BALD scoring, six real-world limitations, and a note on future temporal-stereo perception. Finally, Section~\ref{sec:phase4} presents modular Phase-4 pseudocode and the experimental validation protocol.

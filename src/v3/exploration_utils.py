@@ -202,11 +202,36 @@ def _record_bump_point(
     bump_points: Optional[list[tuple[float, float]]],
     offset: float = 0.35,
     min_sep: float = 0.35,
+    sign_x: float = 1.0,
 ) -> None:
     if bump_points is None:
         return
-    p_hit = agent.env.get_pose()
-    bp = (p_hit.x + offset * math.cos(p_hit.theta), p_hit.y + offset * math.sin(p_hit.theta))
+    p_hit = agent.get_pose()
+    rs = getattr(agent, "range_sensor", None)
+    if rs is not None:
+        scan = rs.scan()
+        c_t, s_t = math.cos(p_hit.theta), math.sin(p_hit.theta)
+        # Find nearest hit point in the direction of motion and project into odom frame
+        best_r = math.inf
+        best_pt: Optional[tuple[float, float]] = None
+        for r, a, hit in zip(scan.ranges, scan.angles, scan.hit_mask):
+            if not hit:
+                continue
+            xb = r * math.cos(a)
+            yb = r * math.sin(a)
+            if sign_x * xb <= 0.0:
+                continue
+            if abs(yb) <= 0.55 and r < best_r:
+                best_r = r
+                best_pt = (p_hit.x + c_t * xb - s_t * yb, p_hit.y + s_t * xb + c_t * yb)
+        if best_pt is not None:
+            if all(math.hypot(best_pt[0] - bx, best_pt[1] - by) >= min_sep for bx, by in bump_points):
+                bump_points.append(best_pt)
+            return
+    bp = (
+        p_hit.x + sign_x * offset * math.cos(p_hit.theta),
+        p_hit.y + sign_x * offset * math.sin(p_hit.theta),
+    )
     if all(math.hypot(bp[0] - bx, bp[1] - by) >= min_sep for bx, by in bump_points):
         bump_points.append(bp)
 
@@ -223,7 +248,7 @@ def _safe_transit(
     """Align and translate safely toward target using metric-free local A* around est_pos."""
     if avoid_points:
         target = _push_away_from_points(target, avoid_points, min_radius=0.68)
-    pose = agent.env.get_pose()
+    pose = agent.get_pose()
     dx = target[0] - pose.x
     dy = target[1] - pose.y
     dist = math.hypot(dx, dy)
@@ -264,39 +289,42 @@ def _safe_transit(
     agent.rotate(wrap_angle(ang - pose.theta))
     col_before = agent.collision_count
     moved = agent.translate(dist)
+    prox_stop = bool(getattr(agent, "last_proximity_stop", False))
     collided = agent.collision_count > col_before
-    if not collided and moved >= dist - 0.12:
+    if (not collided) and (not prox_stop) and moved >= dist - 0.12:
         return True
 
-    # Collision encountered: record proprioceptive bumper point and back off cleanly.
-    # When bumper memory is active (`bump_points is not None`), return False immediately so
-    # the caller can sweep/re-plan around the contact instead of re-entering the obstacle.
-    if collided:
+    # Collision or proximity-stop encountered: record obstacle point and back off cleanly.
+    if collided or prox_stop:
         _record_bump_point(agent, bump_points)
         if bump_points is not None:
-            agent.translate(-min(0.30, max(0.10, moved)))
+            if moved > 0.02:
+                agent.translate(-min(0.25, max(0.05, moved)))
             return False
-    agent.translate(-min(0.30, max(0.08 if collided else 0.0, moved)))
+    if moved > 0.02:
+        agent.translate(-min(0.30, max(0.08 if (collided or prox_stop) else 0.0, moved)))
     for side in (1.0, -1.0)[:max_detours]:
         agent.rotate(side * math.radians(65.0))
         c_side = agent.collision_count
         step_d = agent.translate(min(0.60, dist))
-        if agent.collision_count > c_side:
+        if agent.collision_count > c_side or getattr(agent, "last_proximity_stop", False):
             _record_bump_point(agent, bump_points)
-            agent.translate(-min(0.15, max(0.0, step_d)))
+            if step_d > 0.02:
+                agent.translate(-min(0.15, max(0.0, step_d)))
             continue
         if step_d > 0.2:
-            p2 = agent.env.get_pose()
+            p2 = agent.get_pose()
             dx2, dy2 = target[0] - p2.x, target[1] - p2.y
             d2 = math.hypot(dx2, dy2)
             agent.rotate(wrap_angle(math.atan2(dy2, dx2) - p2.theta))
             c_leg2 = agent.collision_count
             m2 = agent.translate(d2)
-            if agent.collision_count <= c_leg2 and m2 >= d2 - 0.15:
+            if agent.collision_count <= c_leg2 and not getattr(agent, "last_proximity_stop", False) and m2 >= d2 - 0.15:
                 return True
-            if agent.collision_count > c_leg2:
+            if agent.collision_count > c_leg2 or getattr(agent, "last_proximity_stop", False):
                 _record_bump_point(agent, bump_points)
-            agent.translate(-min(0.20, max(0.0, m2)))
+            if m2 > 0.02:
+                agent.translate(-min(0.20, max(0.0, m2)))
     return False
 
 
@@ -332,28 +360,30 @@ def _probe_heading(
     clearance: float = 0.72,
 ) -> list[Pose2D]:
     """Rotate to target_theta, probe forward/backward until event (collision-guarded), return."""
-    start_theta = agent.env.get_pose().theta
+    start_theta = agent.get_pose().theta
     turn = wrap_angle(target_theta - start_theta)
     agent.rotate(turn)
     event_poses: list[Pose2D] = []
 
-    pose_now = agent.env.get_pose()
+    pose_now = agent.get_pose()
     c_t, s_t = math.cos(pose_now.theta), math.sin(pose_now.theta)
     reach_fwd = _clamp_ray_to_avoid(pose_now.position, (c_t, s_t), reach, avoid_points, clearance) if avoid_points else reach
     if reach_fwd > 0.02:
         d_fwd = agent.translate(reach_fwd, until_event=True)
         if abs(d_fwd) < reach_fwd - 0.05:
-            event_poses.append(agent.env.get_pose())
-        agent.translate(-d_fwd)
+            event_poses.append(agent.get_pose())
+        if abs(d_fwd) > 1e-6:
+            agent.translate(-d_fwd)
 
-    pose_now = agent.env.get_pose()
+    pose_now = agent.get_pose()
     c_t, s_t = math.cos(pose_now.theta), math.sin(pose_now.theta)
     reach_bwd = _clamp_ray_to_avoid(pose_now.position, (-c_t, -s_t), reach, avoid_points, clearance) if avoid_points else reach
     if reach_bwd > 0.02:
         d_bwd = agent.translate(-reach_bwd, until_event=True)
         if abs(d_bwd) < reach_bwd - 0.05:
-            event_poses.append(agent.env.get_pose())
-        agent.translate(-d_bwd)
+            event_poses.append(agent.get_pose())
+        if abs(d_bwd) > 1e-6:
+            agent.translate(-d_bwd)
 
     agent.rotate(-turn)
     return event_poses

@@ -1,14 +1,20 @@
 # Semantic States v3 — Unified scenario presets and procedural generator rules
 extra_wall_margin: 0.50
+wall_margin_frac: 0.72
+ensure_visible_360: true
 start_margin: 0.80
+
+gt_filter:
+  min_cell_area_m2: 0.15
+  min_cell_volume_m2rad: 0.05
 
 default_procedural:
   r_min: 0.85
-  r_max: 4.5
+  r_max: 5.0
   alpha_deg: 45.0
   r_obj: 0.25
-  start_y_small: -3.2
-  start_y_large: -3.8
+  start_y_small: -2.4
+  start_y_large: -3.0
   span_small: 2.3
   span_large: 3.2
 

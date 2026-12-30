@@ -28,7 +28,7 @@ def test_deduce_walls_is_purely_symbolic_signature():
     assert "world" not in params
     assert "pose" not in params
     assert "p0" not in params and "p1" not in params
-    assert params == ["z0", "z1", "primitive_kind", "sign"]
+    assert params == ["z0", "z1", "primitive_kind", "sign", "max_visible_objects"]
 
 
 def test_symbolic_visibility_and_relation_deduction():

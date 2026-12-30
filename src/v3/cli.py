@@ -48,6 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--controller", choices=("clf_cbf", "funnel"), default=cfg.benchmarks.defaults.get("controller", "clf_cbf"))
     p_run.add_argument("--kinematics", choices=("holonomic", "diff_drive"), default=cfg.benchmarks.defaults.get("kinematics", "holonomic"))
     p_run.add_argument("--occlusion-3d", action="store_true", default=False)
+    p_run.add_argument("--pose-source", choices=("oracle", "odom"), default="oracle")
+    p_run.add_argument("--geometry-source", choices=("oracle", "egocentric_image"), default="oracle")
+    p_run.add_argument("--odom-profile", choices=("zero", "realistic", "stress"), default="zero")
+    p_run.add_argument("--noise-profile", choices=("none", "layer1_cv", "layer2_vlm"), default="none")
+    p_run.add_argument("--filter-mode", choices=("none", "hysteresis", "full_hmm"), default="none")
+    p_run.add_argument("--max-visible-objects", "--k-max", dest="max_visible_objects", type=int, default=None, help="Top-K nearest objects in FOV (0=unlimited; omit=YAML default)")
+    p_run.add_argument("--local-mode", action="store_true", default=False, help="Shortcut for --pose-source odom --geometry-source egocentric_image --explorer egocentric_frontier")
     p_run.add_argument("--nav-mode", choices=("chained", "explicit", "all_pairs", "none"), default="chained")
     p_run.add_argument("--nav-k", type=int, default=int(cfg.benchmarks.defaults.get("nav_k", 4)))
     p_run.add_argument("--nav-pairs", type=str, default=None, help="Explicit pairs e.g. a-d,d-b")
@@ -59,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--label", type=str, default=None)
     p_bench.add_argument("--seeds", type=str, default=None)
     p_bench.add_argument("--attempts", type=int, default=None)
+    p_bench.add_argument("--max-visible-objects", "--k-max", dest="max_visible_objects", type=int, default=None, help="Override Top-K nearest objects in FOV (0=unlimited)")
     p_bench.add_argument("--runs-dir", type=str, default=None)
     p_bench.add_argument("--no-replay", action="store_true", default=False)
 
@@ -95,16 +103,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 lbl = args.label
                 if lbl and (len(seeds) > 1 or args.attempts > 1):
                     lbl = f"{lbl}_s{s}" + (f"_a{att}" if args.attempts > 1 else "")
+                eff_explorer = "egocentric_frontier" if (args.local_mode and args.explorer == cfg.benchmarks.defaults.get("explorer", "active_frontier")) else args.explorer
+                eff_kmax = cfg.sensor.max_visible_objects if args.max_visible_objects is None else (None if args.max_visible_objects <= 0 else args.max_visible_objects)
                 sp = RunSpec(
                     backend=args.backend,
                     n_objects=args.n_objects,
                     layout=args.layout,
                     seed=s,
                     attempt=att,
-                    explorer=args.explorer,
+                    explorer=eff_explorer,
                     controller=args.controller,
                     kinematics=args.kinematics,
                     occlusion_3d=bool(args.occlusion_3d),
+                    pose_source="odom" if args.local_mode else args.pose_source,
+                    geometry_source="egocentric_image" if args.local_mode else args.geometry_source,
+                    odom_profile=args.odom_profile,
+                    noise_profile=args.noise_profile,
+                    filter_mode=args.filter_mode,
+                    max_visible_objects=eff_kmax,
                     nav_mode=eff_nav_mode,
                     nav_k=args.nav_k,
                     nav_pairs=nav_pairs,
@@ -131,6 +147,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 label_override=args.label if len(suites) == 1 else None,
                 seeds_override=seeds_ov,
                 attempts_override=args.attempts,
+                max_visible_objects_override=args.max_visible_objects,
                 save_replay=not args.no_replay,
             )
             agg = sm["aggregates"]

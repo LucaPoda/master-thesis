@@ -1,0 +1,72 @@
+\section{Analytical Walls, Smooth Barriers, and Gradient Funnel Control}
+\label{sec:walls}
+
+Semantic states are not merely passive labels in a graph: each cell boundary admits a closed-form signed distance function that allows continuous feedback control to steer the robot safely inside a cell or smoothly across a chosen relational wall. This section summarizes the analytical machinery proposed in the \emph{Semantic States} framework and explains how our runtime transitions to purely egocentric image-based control.
+
+\subsection{The $n^2 + 3n$ Signed Wall Functions}
+
+\adaptbadge{} For $n$ landmarks, every semantic-state cell in $\SE$ is bounded by a subset of at most $4n + 2\binom{n}{2} = n^2 + 3n$ signed surfaces, summarized in Table~\ref{tab:wall_functions}. By convention, each signed function is positive strictly inside the half-space required by observation $z_0$ and vanishes exactly on the corresponding wall.
+
+\begin{table}[h]
+  \centering
+  \caption{Analytical signed wall functions defining a semantic state cell in $\SE$ (all quantities in meters).}
+  \label{tab:wall_functions}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Condition in $z_0$} & \textbf{Boundary surface} & \textbf{Signed function [m]} \\
+    \midrule
+    $\rho_i \le r_{\max}$ & Outer range cylinder ($\rho_i = r_{\max}$) & $g_i^{\max} = r_{\max} - \rho_i$ \\
+    $\rho_i \ge r_{\min}$ & Inner blind cylinder ($\rho_i = r_{\min}$) & $g_i^{\min} = \rho_i - r_{\min}$ \\
+    $b_i \le +\alpha$ & Left cone edge ($b_i = +\alpha$) & $g_i^{+} = \rho_i \sin(\alpha - b_i)$ \\
+    $b_i \ge -\alpha$ & Right cone edge ($b_i = -\alpha$) & $g_i^{-} = \rho_i \sin(\alpha + b_i)$ \\
+    $\sigma_{ab} = \sigma_{ab}^0$ & Line $p_a p_b$ (\textbf{R2}) & $\sigma_{ab}^0 h_{ab}^{L},\quad h_{ab}^{L} = \dfrac{(p_b - p_a) \times (q - p_a)}{\|p_b - p_a\|}$ \\[0.8em]
+    $\tau_{ab} = \tau_{ab}^0$ & Bisector of $p_a p_b$ (\textbf{R3}) & $\tau_{ab}^0 h_{ab}^{F},\quad h_{ab}^{F} = \dfrac{\|q - p_b\|^2 - \|q - p_a\|^2}{2\|p_b - p_a\|}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+For any visible landmark $i \in \cV$ (with $\alpha < \pi/2$), all four visibility conditions must hold simultaneously ($g_i^k \ge 0$ for all $k \in \{\max, \min, +, -\}$). Conversely, for an \emph{excluded} landmark $j \notin \cV$, at least one of the four conditions must fail, meaning $\max_k (-g_j^k) > 0$. Because the hard maximum is non-differentiable where two cone walls meet, the framework introduces a \emph{shifted soft-max exclusion barrier}:
+\begin{equation}
+  e_j(x) = \frac{1}{\beta_{\mathrm{excl}}} \log \sum_{k=1}^{4} \exp\!\bigl(-\beta_{\mathrm{excl}}\, g_j^k(x)\bigr) - \frac{\log 4}{\beta_{\mathrm{excl}}} \;\le\; \max_{k \in \{1..4\}} \bigl(-g_j^k(x)\bigr).
+  \label{eq:softmax_excl}
+\end{equation}
+Subtracting $\frac{\log 4}{\beta_{\mathrm{excl}}}$ guarantees conservatism: whenever $e_j(x) \ge 0$, landmark $j$ is rigorously guaranteed to lie outside the sensor cone.
+
+\subsection{Smooth \emph{Soft-Min} Cell Potential and Analytic Center}
+
+Collecting all active signed functions for cell $u$ into $\{c_1, \dots, c_m\}$ (including visible $g_i^k$, active relational walls, and exclusion barriers $e_j$), the rigid intersection $\min_k c_k(x) \ge 0$ has sharp corners where gradients jump discontinuously. Approximating the minimum smoothly via \emph{soft-min} produces a twice-differentiable barrier:
+\begin{equation}
+  \Phi_\beta(x) = -\frac{1}{\beta} \log \sum_{k=1}^{m} \exp\!\bigl(-\beta\, s(c_k(x))\bigr),
+  \label{eq:softmin_phi}
+\end{equation}
+where $s(\cdot)$ saturates large positive margins ($s(u) = u$ for $u \le 0$ and $s(u) = \delta \tanh(u/\delta)$ for $u > 0$) so that outside the cell $\nabla \Phi_\beta$ points cleanly inward, while inside the cell the unique maximizer of $\Phi_\beta$ sits at the \emph{analytic center}, maximally separated from every boundary wall. As illustrated in Figure~\ref{fig:softmin_barrier}, the zero-level set $\{\Phi_\beta = 0\}$ always approximates the true cell from the \emph{interior}, tightening toward the rigid boundary as $\beta$ increases from $3$ to $30$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.62\textwidth]{fig04_softmin_cell_barrier}
+  \caption{Smooth interior approximation $\Phi_\beta(x) = 0$ for semantic state $\{A\}$ ($B$ excluded) at fixed heading $\theta = 110^\circ$ in the \texttt{2obj} scenario. The shifted soft-max exclusion curve $e_B = 0$ (dotted crimson) guarantees exclusion conservatively, and nested soft-min contours tighten strictly inside the rigid black boundary as $\beta$ increases ($3 \to 10 \to 30$).}
+  \label{fig:softmin_barrier}
+\end{figure}
+
+\subsection{Two-Phase Funnel Control and Transition to Egocentric Execution}
+
+Given a symbolic Dijkstra plan \citep{dijkstra1959note} on the state graph (cost $1$ per rotation edge, cost $3$ per translation edge, plus failure penalties), each hop $u \to v$ across target wall $k$ executes in two closed-loop phases (Figure~\ref{fig:gradient_funnel}):
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Phase 1 (\emph{Centre}):} ascend $\nabla \Phi_u$ toward the analytic center of source cell $u$, keeping the robot safely buffered away from all walls.
+  \item \textbf{Phase 2 (\emph{Open the Gate}):} flip the sign of only the target wall $k$ while keeping all other walls as active \emph{guard rails}:
+  \begin{equation}
+    \Phi_{u \to v}(x) = \mathrm{softmin}\!\Bigl(\bigl\{s(c_j(x))\bigr\}_{j \neq k},\; s\bigl(-c_k(x)\bigr)\Bigr).
+    \label{eq:open_the_gate}
+  \end{equation}
+  The controller follows $\nabla \Phi_{u \to v}$ (in \texttt{src/v3/}, upgraded to a safe CLF-CBF-QP controller \texttt{CLFCBFCellController} with hard obstacle and room-wall barrier constraints) and stops on the first qualitative change event. If the reached state equals $v$, execution advances to the next hop; otherwise the failed edge is penalized and Dijkstra replans online.
+\end{enumerate}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig05_gradient_funnel}
+  \caption{Analytical gradient vector fields for a relational transition $u \to v$ across target wall $h_{ab}^F = 0$. (a) Phase~1 (\emph{Centre}) drives the robot inward to the analytic center of source cell $u$. (b) Phase~2 (\emph{Open the Gate}) flips only the target wall sign while maintaining all other walls as guard rails, funneling the trajectory cleanly across the gate until the change event triggers a stop.}
+  \label{fig:gradient_funnel}
+\end{figure}
+
+\paragraph{Key property for active exploration and lazy verification.}
+In the \texttt{v3.1} egocentric architecture, \texttt{EgocentricImageController} (\texttt{compute\_wall\_push}) implements the same physical intent---push across a designated relational wall $w$ while keeping visible landmarks inside the cone---using \emph{only the current camera image} and \textbf{zero persistent landmark centroids}. Crucially, this means the controller \textbf{never needs to have visited target state $v$ before attempting transition $u \xrightarrow{w} v$}. That single capability unlocks both targeted active probing of ambiguous boundaries (Section~\ref{sec:active}) and \emph{lazy / on-demand} verification of inferred states during navigation (Section~\ref{sec:phase4}).

@@ -20,3 +20,17 @@ htmlcov/
 # Runtime logs & IDE telemetry artifacts
 log/
 .github/modernize/
+
+# LaTeX build artifacts & upload archives
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.nav
+*.out
+*.snm
+*.synctex.gz
+*.toc
+*.vrb
+docs/04_thesis_report/*.zip

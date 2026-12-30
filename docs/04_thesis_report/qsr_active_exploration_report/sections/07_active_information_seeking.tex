@@ -1,0 +1,111 @@
+\section{Active Information-Seeking Exploration and Noisy Perception}
+\label{sec:active}
+
+Knowing which states are ambiguous ($\cS_t^{\mathrm{hyp}}$) naturally raises the control question: \emph{if multiple global maps remain compatible in $\cH_t$, where should the robot physically go next?}
+
+Think of the game \textbf{\emph{Guess Who?}, but with legs}. An uninformed frontier explorer asks ``Is it Alice? Is it Bob?'', eliminating at most one cell at a time. An information-seeking explorer asks questions that split the remaining deck in half---in principle needing only $O(\log_2 |\cH_0|)$ probes instead of traversing every cell. Unlike the tabletop game, however, our robot must \emph{walk} to the relational wall that tests a question: if a $1.0\,\mathrm{bit}$ probe sits around the corner (cost $3$) and another sits across the room (cost $24$), the closer probe wins strictly on information per unit physical effort.
+
+\subsection{Research Strands Behind Active Probing}
+
+\litbadge{} Our formulation unites four mature research lines (detailed in Section~\ref{sec:strands}):
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Active Learning, Version Space Reduction, and Query-by-Committee:} Generalized binary search seeks balanced splits of the Version Space, while Query-by-Committee queries points of maximal disagreement across a committee of consistent hypotheses.
+  \item \textbf{Bayesian Experimental Design and Adaptive Submodularity:} Choosing experiments to maximize expected Shannon information gain enjoys rigorous approximation guarantees; in particular, hypothesis-identification objectives are \emph{adaptively submodular} \citep{golovin2011adaptive}, so a myopic greedy policy maximizing gain-per-cost achieves near-optimal query complexity up to a logarithmic factor $O(\ln |\cH_0|)$.
+  \item \textbf{Information-Gain Exploration and Active SLAM:} Classical robotic exploration balances expected entropy reduction against travel cost \citep{placed2023active}. \adaptbadge{} Unlike metric Active SLAM (which shrinks occupancy-grid entropy or pose covariance), we shrink uncertainty over \emph{global qualitative scene configurations $\cH_t$} without maintaining a metric map.
+  \item \textbf{Belief Space Planning (POMDPs):} Under noisy sensors, optimal active exploration is a belief-space POMDP; myopic one-step optimization over relational probes is its standard tractable approximation.
+\end{itemize}
+
+\subsection{Active Probes and the Utility Function $U(e)$}
+\label{subsec:utility}
+
+\adaptbadge{} Because the robot is metric-free, a candidate probe is not a Cartesian waypoint, but a reachable source state paired with a relational wall to push across:
+\begin{equation}
+  e = (u_{\mathrm{src}},\, w), \qquad u_{\mathrm{src}} \in \cS_t^{\mathrm{conf}} \cup \cS_t^{\mathrm{cert}}, \qquad w \in \{h_{ab}^L, h_{ab}^F\}.
+\end{equation}
+In the deterministic case, probe $e$ induces an outcome map $\Phi_e : \cH_t \to \cZ_e$ returning either the hypothetical adjacent cell $v$ (if $(u_{\mathrm{src}} \xrightarrow{w} v) \in E_{LF}(h)$) or $\mathrm{intercept}(w')$ (if wall $w'$ is encountered first before $w$). \emph{Both} outcomes shrink $\cH_t$ cleanly.
+
+We rank candidate probes from current state $u_{\mathrm{cur}}$ by the cost-normalized, Level-2-modulated utility:
+\begin{equation}
+  U(e) = w_{\mathrm{L2}}(e) \cdot \frac{\IG(\cH_t;\; Z_e)}{\Cost(u_{\mathrm{cur}} \to e)}.
+  \label{eq:utility}
+\end{equation}
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Numerator (Information Gain):} Under distribution $p_t(h)$ over $\cH_t$, each outcome $z \in \cZ_e$ gathers weight $P(Z_e = z) = \sum_{h: \Phi_e(h)=z} p_t(h)$. The Shannon mutual information is $\IG(\cH_t; Z_e) = \Ent(\cH_t) - \sum_z P(Z_e=z)\Ent(\cH_t \mid Z_e=z)$, which in the deterministic case ($\Ent(Z_e \mid H) = 0$) collapses to outcome entropy $\Ent(Z_e) = -\sum_z P(Z_e=z)\log_2 P(Z_e=z)$ bits. Closely related alternatives include \emph{expected Version Space shrinkage} $\Delta|\cH_t|(e) = |\cH_t| - \sum_z |\cH_t(z)|^2 / |\cH_t|$ (directly adaptively submodular; maximized at the exact same $50/50$ split for binary probes) and \thesisbadge{} \emph{navigational expected model change}, which weights disagreements between $h_1, h_2$ by the number of \emph{Nyquist-stable} states/edges where they differ.
+  \item \textbf{Denominator (Topological/Temporal Cost):} Computed via Dijkstra on the navigable subgraph $(\cS_t^{\mathrm{conf}} \cup \cS_t^{\mathrm{cert}}) \setminus \cS_t^{\mathrm{blk}}$ with baseline weights $1$ per \textbf{R1} rotation and $3$ per \textbf{R2}/\textbf{R3} translation:
+  \begin{equation}
+    \Cost(u_{\mathrm{cur}} \to e) = c_{\mathrm{Dijkstra}}(u_{\mathrm{cur}} \to u_{\mathrm{src}}) + 3 + \rho_{\mathrm{cert}} N_{\mathrm{cert}} + \rho_{\mathrm{fail}} N_{\mathrm{fail}}(e).
+  \end{equation}
+  \item \textbf{Level-2 Feasibility Weight and Stopping Rule:} $w_{\mathrm{L2}}(e) = 0$ if $e \in \cS_t^{\mathrm{blk}}$; otherwise $w_{\mathrm{L2}}(e) = P_{\mathrm{L2}}\bigl(r_{\mathrm{in}}(v) \ge r_{\mathrm{Nyquist}} \land \text{in-range}(r_{\min}, r_{\max} \mid d_{\min})\bigr)$, preventing the robot from wasting physical time chasing sub-Nyquist slivers. Active probing stops (handing over to lazy navigation) when $\max_e U(e) < \tau_{\mathrm{stop}}$, $\Ent(\cH_t) < \varepsilon_H$, or the step budget is exhausted.
+\end{itemize}
+
+\paragraph{Exact numerical check on the worked $n=3$ example.}
+At Step~3 of Section~\ref{subsec:worked_n3_n4}, the robot sits at $u_{\mathrm{cur}} = z_8$ with $|\cH_8| = 6$ acute hypotheses ($\Ent(\cH_8) = \log_2 6 \approx 2.585\,\mathrm{bits}$) and three edge-length probes, each splitting $\cH_8$ evenly ($3$ vs.\ $3$, $\IG = 1.000\,\mathrm{bit}$):
+\begin{itemize}[leftmargin=1.8em]
+  \item $e_1$ ($AC < BC$, adjacent to $z_8$ across $h_{AC}^L$): $\Cost = 3 \implies U(e_1) = \mathbf{0.333}$ \textbf{(selected!)}.
+  \item $e_2$ ($AB < BC$, $4$ hops back along confirmed arc): $\Cost = 12 \implies U(e_2) = 0.083$.
+  \item $e_3$ ($AC < AB$, via inferred side $AC$): $\Cost = 12 + 3\rho_{\mathrm{cert}} \implies U(e_3) < 0.083$.
+\end{itemize}
+Executing $e_1$ reduces $|\cH_9| = 3$ ($\Ent = 1.585\,\mathrm{bits}$). Both remaining probes split $3$ hypotheses into $2$ vs.\ $1$ ($\IG \approx 0.918\,\mathrm{bits}$); the robot chooses closer probe $e_2$ (cost $9$). If $BC < AB$ (prob.\ $1/3$), $\cH$ collapses immediately to $1$; if $AB < BC$ (prob.\ $2/3$), $e_3$ resolves the last $1.000\,\mathrm{bit}$. Total expected information satisfies exact conservation: $1.000 + 0.918 + \frac{2}{3}(1.000) = \mathbf{2.585\,\mathrm{bits}} \equiv \log_2 6$ (Figure~\ref{fig:collapse_n3}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig16_hypothesis_collapse_n3}
+  \caption{Exact hypothesis-space collapse along the worked $n=3$ half-arc tour plus two active probes. (a) Version Space cardinality $|\cH_t|$ drops from $24$ to $1$. (b) Shannon entropy $\Ent(\cH_t)$ sheds $\log_2 24 = 4.585\,\mathrm{bits}$ with exact conservation across expected probe outcomes.}
+  \label{fig:collapse_n3}
+\end{figure}
+
+\subsection{Computational Scalability for $n \ge 4$: Two-Engine QCN + SMC Committee}
+\label{subsec:scalability_engines}
+
+While $n=3$ admits instant exact lookup ($|\cH_0^{(3)}|=24$, $<1\,\mathrm{ms}$), exact semi-algebraic realizability for arbitrary $n$ is $\exists\R$-complete, and nonlinear SMT solvers (such as \texttt{Z3}) become doubly exponential beyond $n \approx 5$.
+
+\thesisbadge{} To scale cleanly to $n = 4$--$8$ while preserving metric-free robot control, we exploit the remarkably low dimension of shape space $\cC_n = (\R^2)^n_{\mathrm{gen}} / \Sim \cong \R^{2n-4}$ ($4\mathrm{D}$ for $n=4$, $6\mathrm{D}$ for $n=5$, $8\mathrm{D}$ for $n=6$) via a \textbf{Two-Engine coupled design}:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Engine A -- Local QCN Constraint Propagation (\texttt{V1--V5}):} operates over all $\binom{n}{3}$ triples and $\binom{n}{4}$ quadruples in $O(n^4)$ time ($<5\,\mathrm{ms}$ up to $n=10$). It guarantees \emph{zero false negatives} at Level~1 and rapidly eliminates impossible order types before sampling.
+  \item \textbf{Engine B -- Sequential Monte Carlo (SMC) / QBC Committee in $\cC_n$:} maintains $M \approx 200$--$1{,}000$ abstract, similarity-normalized planar shapes $P^{(1)}, \dots, P^{(M)}$ (fixed $p_1 = (0,0)$, $p_2 = (1,0)$). Every particle is $100\%$ Euclidean-realizable \emph{by construction}, provides direct estimates of Level-2 Nyquist feasibility $w_{\mathrm{L2}}(e)$, supports noisy Bayesian weighting natively, and scores candidate probes in $O(M \cdot |\cE_{\mathrm{cand}}|)$ time ($<20\,\mathrm{ms}$).
+\end{enumerate}
+\textbf{Metric-free integrity:} the abstract shapes $P^{(m)} \in \cC_n$ live purely inside the inference engine to measure hypothesis disagreement. Neither the state graph, the planner, nor \texttt{EgocentricImageController} ever receives persistent world coordinates.
+
+\subsection{Noisy VLM/YOLOE Perception: Bayesian Belief and BALD}
+\label{subsec:noisy_bald}
+
+Under real camera perception, a deterministic Version Space is brittle: a single noisy \texttt{in\_front\_of} flip near a bisector permanently discards the true hypothesis $h^*$, leaving $\cH_t = \emptyset$. We therefore replace hard membership with a recursive Bayesian belief $b_t(h) = \eta_t^{-1} b_{t-1}(h) P(z_t, e_t \mid h, \cO_{0:t-1})$ over hypotheses (weighted SMC particles $w_t^{(m)} = b_t(P^{(m)})$ with systematic resampling).
+
+Because image-plane horizontal order is far more reliable than monocular depth, the likelihood is strongly \textbf{asymmetric}: $\epsilon_L \approx 0.01$--$0.03$ ($\Delta_L \approx 0.03$--$0.08\,\mathrm{m}$) versus $\epsilon_F \approx 0.08$--$0.20 \gg \epsilon_L$ ($\Delta_F \approx 0.20$--$0.35\,\mathrm{m}$). With $K_t = \binom{|\cV_t|}{2}$ co-visible pairs and mismatch counts $d_L, d_F$ against cell $\omega \in V_{LF}(h)$:
+\begin{equation}
+  P(z_t \mid h) = \max_{\omega \in V_{LF}(h)} \Bigl[(1-\epsilon_L)^{K_t - d_L}\epsilon_L^{d_L} \cdot (1-\epsilon_F)^{K_t - d_F}\epsilon_F^{d_F}\Bigr].
+\end{equation}
+(On continuous particles $P^{(m)}$, we can further modulate $\epsilon_F(q,a,b) = \frac{1}{2}\exp(-|h_{ab}^F(q)|/\Delta_F)$ so jitters right on a bisector incur minimal penalty while clear flips far from walls penalize strongly.) Marginal existence $p_t(z) = \sum_h b_t(h)\mathbb{I}[z \in \cS_1(h)]$ recovers the five-class taxonomy smoothly using confidence threshold $\delta \in (0, 0.1)$: \emph{certain} ($p_t \ge 1-\delta$), \emph{hypothetical} ($\delta < p_t < 1-\delta$), and \emph{impossible} ($p_t \le \delta$).
+
+\paragraph{Why BALD replaces raw entropy under noise.}
+\litbadge{} Maximizing raw predictive entropy $\Ent(Z_e)$ under VLM noise attracts the robot straight into \emph{aleatorically noisy boundaries} where the sensor guesses $50/50$ regardless of ground truth. The \textbf{BALD (Bayesian Active Learning by Disagreement)} criterion \citep{houlsby2011bald} subtracts expected sensor noise to isolate genuine \emph{epistemic disagreement}:
+\begin{equation}
+  \EIG_{\mathrm{BALD}}(e) = I(H;\, Z_e \mid \cO_{0:t})
+  = \underbrace{\Ent\!\Bigl(\sum_{h} b_t(h)\, P(Z_e \mid h)\Bigr)}_{\text{total predictive entropy } \Ent(Z_e)}
+  \;-\; \underbrace{\sum_{h} b_t(h)\, \Ent\bigl(P(Z_e \mid h)\bigr)}_{\text{aleatoric sensor noise } \Exp[\Ent(Z_e \mid H)]}.
+  \label{eq:bald}
+\end{equation}
+As illustrated in Figure~\ref{fig:bald_vs_raw}, a noisy bisector where every hypothesis predicts $50/50$ jitter scores $\EIG_{\mathrm{BALD}} \approx 0.07\,\mathrm{bits}$ and is ignored, whereas a true epistemic split scores $0.84\,\mathrm{bits}$ and is prioritized. When $\epsilon_L, \epsilon_F \to 0$, BALD reduces identically to deterministic $\Ent(Z_e)$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.78\textwidth]{fig17_bald_vs_raw_entropy}
+  \caption{Illustrative comparison of raw predictive entropy $\Ent(Z_e)$ versus epistemic gain $\EIG_{\mathrm{BALD}}(e)$ across two candidate walls under VLM depth noise. BALD automatically ignores the noisy bisector (where hypotheses agree on sensor jitter) and selects the wall with genuine hypothesis disagreement.}
+  \label{fig:bald_vs_raw}
+\end{figure}
+
+\subsection{Six Real-World Limitations and Future Temporal-Stereo Perception}
+\label{subsec:limitations}
+
+Scientific candor requires stating where this probabilistic model can fail on a real robot, along with concrete mitigations:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Correlated VLM errors (Bayesian overconfidence):} A VLM may systematically judge a large chair closer than a small mug across $30$ consecutive frames; tick-by-tick Bayes updates would crush the true hypothesis to zero. \emph{Mitigation:} update $b_t(h)$ \emph{only} on consolidated cluster/edge events post-\texttt{SemanticTemporalFilter}, apply likelihood tempering, and improve depth perception at the source (see below).
+  \item \textbf{Particle deprivation for $n \ge 5$:} In $6\mathrm{D}$--$8\mathrm{D}$, $M=500$ particles can collapse onto $2$--$3$ modes, creating a false $\EIG \approx 0$. \emph{Mitigation:} monitor effective sample size $N_{\mathrm{eff}} = 1 / \sum_m (w_t^{(m)})^2$ and trigger systematic resampling plus \texttt{V1--V5}-guided MCMC jittering in $\cC_n$.
+  \item \textbf{Absent cell vs.\ controller miss:} If pushing toward $w$ lands in $v'$ rather than a thin pocket $v$, geometry or control noise may be responsible. \emph{Mitigation:} asymmetric observation likelihoods (a missed pocket carries far less evidence than a confirmed positive observation).
+  \item \textbf{Sensitivity to $\epsilon_L, \epsilon_F$ calibration:} Underestimating $\epsilon_F$ wastes probes on noisy walls; overestimating it makes exploration overly passive.
+  \item \textbf{Myopia of one-step greedy selection:} Under room walls and real travel costs, greedy probing can shuttle back and forth. \emph{Mitigation:} optional mini-TSP ordering over the top $3$--$4$ high-BALD probes.
+  \item \textbf{Perceptual aliasing (breaking \textbf{E3}):} Obstacles or $r_{\max}$ can split one qualitative signature into disconnected regions, so \texttt{NodeID}/\texttt{View} decoupling in \texttt{TopologicalBayesFilter} remains essential downstream.
+\end{enumerate}
+
+\paragraph{Perception-layer note: future \texttt{v3.2} temporal-stereo / motion parallax.}
+\thesisbadge{} To tackle monocular depth bias and large $\epsilon_F$ at the root without breaking the metric-free contract, the \texttt{v3.2} perception roadmap envisions lightweight \emph{temporal-stereo / motion-parallax} depth ordering. Using two consecutive frames separated by a short local odometry baseline of roughly $20$--$40\,\mathrm{cm}$ ($0.5$--$1.5\,\mathrm{s}$ window, ensuring lateral motion perpendicular to the line of sight), rotation-compensated bearing shifts scale inversely with depth ($\Delta\varphi_i \propto \Delta s \sin\psi_i / \rho_i$), yielding a robust relative ordering $\tau_{ab}$. Critically, any ephemeral range estimate $\hat{\rho}_i$ lives \emph{only} inside the perception sensor for that frame pair and is immediately discarded once $\tau_{ab}$ is emitted---introducing \textbf{zero persistent centroids} into runtime SLAM while dramatically lowering both $\epsilon_F$ and correlated VLM depth errors.

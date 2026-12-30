@@ -1,0 +1,197 @@
+\section{Combinatorial Geometry of QSR and \emph{Semantic States}}
+\label{sec:qsr_geometry}
+
+To understand why a robot can infer unvisited states without wandering through every pocket of a room, we must look directly at the mathematical objects carved in the floor by \texttt{left\_of} and \texttt{in\_front\_of}. Remarkably, these two simple camera relations turn out to correspond to two classic, deeply studied structures of discrete geometry---and their intersection behaves nothing like the unconstrained Cartesian product of two permutations.
+
+\subsection{The \texttt{left\_of} Partition $\cA_L(P)$: Chirotopes, Order Types, and Panoramic Views}
+\label{subsec:left_of_geom}
+
+\paragraph{Plain-language geometric intuition.}
+Pick any three points $X, Y, Z$ on the floor and ask a single binary question: \emph{``If I walk straight from $X$ toward $Y$, does $Z$ lie on my left ($+1$), on my right ($-1$), or directly on my line of travel ($0$)?''} Equivalently, walking around the triangle $X \to Y \to Z$, do I turn counter-clockwise or clockwise? No distances or angles in degrees are involved---only a pure left-or-right turn.
+
+This exact same test plays \emph{two distinct roles} in our problem:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{On three landmarks $(p_a, p_b, p_c)$:} it defines the scene's \emph{order type}, which stays fixed regardless of where the robot stands (for instance, four chairs arranged as a convex quadrilateral versus three chairs forming a triangle with the fourth trapped inside).
+  \item \textbf{On two landmarks and the robot $(p_a, p_b, q)$:} it defines the \texttt{left\_of} wall $h_{ab}^L = 0$. Imagine a taut string stretched on the floor through $p_a$ and $p_b$ to infinity in both directions. Standing on one side makes $a$ appear left of $b$; standing on the other reverses them.
+\end{enumerate}
+
+Crucially, \textbf{the robot never computes determinants or stores world coordinates $(x, y)$}. It merely reads \texttt{left\_of} from the camera image. The chirotope is simply the mathematical bridge proving that the camera's qualitative order equals the exact planar sign vector of the robot's position relative to the landmarks.
+
+Figure~\ref{fig:left_of_n3} shows the concrete case $n=3$ for our worked triangle $A=(0,0)$, $B=(4,0)$, $C=(1,3)$. Three binary tests might naively suggest $2^3 = 8$ combinations, yet three lines in the plane carve only $7$ regions:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{$6$ unbounded outer regions:} walking counter-clockwise around the triangle crosses one ray at a time, swapping adjacent objects and visiting all $3! = 6$ linear permutations $\pi$.
+  \item \textbf{$1$ bounded inner region} ($\intset(\triangle ABC)$): here the pairwise signs form a $3$-cycle ($B <_L A <_L C <_L B$). Geometrically, from inside the convex hull $\conv(P)$, no open half-plane rooted at $q$ contains all landmarks, so a camera cone with $\alpha < \pi/2$ \emph{can never see all three objects simultaneously} from that cell.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.68\textwidth]{fig08_left_of_n3_chirotope}
+  \caption{Exact \texttt{left\_of} line arrangement $\cA_L(3)$ for $A=(0,0)$, $B=(4,0)$, $C=(1,3)$. Three extended lines create $6$ outer sectors covering all permutations $\pi \in S_3$, plus $1$ inner triangle containing an unobservable $3$-cycle.}
+  \label{fig:left_of_n3}
+\end{figure}
+
+For $n=4$ landmarks in general position, there are $4! = 24$ abstract permutations, but only \textbf{two distinct order types} exist (Figure~\ref{fig:n4_order_types}), each producing $18$ total planar cells:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Convex quadrilateral ($14$ outer linear orders, $4$ inner cells):} diagonals $AC$ and $BD$ cross inside the hull. From outside, no single line of sight can separate $\{A, C\}$ from $\{B, D\}$, immediately ruling out $(A, C, B, D)$ and $7$ symmetric variants.
+  \item \textbf{Triangle with an interior point $D$ ($12$ outer linear orders, $6$ inner cells):} the trapped object $D$ can \emph{never} appear leftmost or rightmost in any exterior view, eliminating $6 + 6 = 12$ permutations on the spot.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig10_n4_order_types}
+  \caption{The two combinatorial order types for $n=4$ landmarks in general position. Both yield $18$ total cells in $\cA_L(4)$, yet their exterior linear orders differ dramatically: $14$ for the convex quadrilateral (a) versus $12$ for the interior-point triangle (b).}
+  \label{fig:n4_order_types}
+\end{figure}
+
+\paragraph{Formalization.}
+\litbadge{} In the foundational theory of order types and oriented matroids \citep{goodman1980combinatorial}, the \emph{chirotope} of a triple $(p_i, p_j, p_k) \in \R^2$ is
+\begin{equation}
+  \chi(p_i, p_j, p_k) = \sgn \det \begin{pmatrix} 1 & 1 & 1 \\ x_i & x_j & x_k \\ y_i & y_j & y_k \end{pmatrix}
+  = \sgn\bigl((p_j - p_i)\times(p_k - p_i)\bigr) \in \{-1, 0, +1\}.
+\end{equation}
+Two point sets share the same \emph{order type} if there is a bijection preserving $\chi$ on all $\binom{n}{3}$ triples (up to global sign reflection). In general position, the number of distinct order types is remarkably small: $1$ ($n=3$), $2$ ($n=4$), $3$ ($n=5$), and $16$ ($n=6$). Algebraically, $\chi$ satisfies the Grassmann--Pl\"{u}cker sign axioms, defining a uniform rank-$3$ oriented matroid (dual to a simple pseudoline arrangement). A classical theorem establishes that \textbf{every uniform rank-$3$ oriented matroid with $n \le 8$ points is Euclidean-realizable in $\R^2$}; the first non-realizable example appears at $n=9$ (Ringel's perturbation of the non-Pappus configuration). For arbitrary $n$, deciding Euclidean realizability is $\exists\R$-complete by Mn\"{e}v's universality theorem.
+
+\adaptbadge{} Comparing with Equation~\eqref{eq:sigma_def} reveals an exact algebraic identity:
+\begin{equation}
+  \sigma_{ab}(q) \equiv \chi(p_a, p_b, q) \qquad \forall\, a, b \in \{1, \dots, n\}.
+\end{equation}
+Knowing the complete sign vector $\sigma(q)$ is therefore equivalent to a \emph{single-element extension} of the oriented matroid of $P$ by the query point $q$. In \emph{strong general position} (no collinear triples, no parallel landmark lines, no accidental triple intersections of disjoint lines outside $P$), the $L = \binom{n}{2}$ lines meet with multiplicity $d(p_i) = n-1$ at each of the $n$ landmarks and multiplicity $d(v) = 2$ at the $3\binom{n}{4}$ crossings of disjoint pairs. By Euler's planar formula ($F = 1 + L + \sum_v (d(v) - 1)$ for $n \ge 2$):
+\begin{equation}
+  F_L(n) = 1 + \binom{n}{2} + n(n-2) + 3\binom{n}{4} = \frac{n^4 - 6n^3 + 23n^2 - 26n + 8}{8} = \frac{1}{8}n^4 + O(n^3).
+  \label{eq:FL_count}
+\end{equation}
+Remarkably, $F_L(n)$ is invariant across order types; only the split between interior (cyclic) and exterior (linear-order) cells changes. Note also a subtle cone effect: crossing the open \emph{segment} $(p_a, p_b)$ flips $\sigma_{ab}$ without altering the $360^\circ$ cyclic order of panoramic views \citep{levitt1990qualitative}, because $a$ and $b$ sit $180^\circ$ apart. With a cone of half-aperture $\alpha < \pi/2$, two objects $180^\circ$ apart can never be co-visible, so observable \textbf{R2} transitions occur solely across the two \emph{outer rays} beyond $p_a$ and beyond $p_b$.
+
+\subsection{The \texttt{in\_front\_of} Partition $\cA_F(P)$: Order-$k$ Voronoi and the Permutahedron}
+\label{subsec:in_front_of_geom}
+
+\paragraph{Plain-language geometric intuition.}
+Unlike \texttt{left\_of}, the relation \texttt{in\_front\_of} asks \emph{who is closer to my feet}---a distance ranking. For a single pair $(A, B)$, the boundary $h_{AB}^F = 0$ is the perpendicular bisector midway between $A$ and $B$ (rotated $90^\circ$ from the \texttt{left\_of} line).
+
+For $n=3$ objects, there is an immediate, powerful constraint: \textbf{the three perpendicular bisectors can never form a little triangle in the middle---they must always meet at a single point, the circumcenter $O$} (Figure~\ref{fig:in_front_of_n3}). Intuitively, by transitivity of equality, if you stand equidistant from $A$ and $B$ and also equidistant from $B$ and $C$, you are automatically equidistant from $A$ and $C$. Thus $\cA_F(3)$ always splits the floor into exactly $6$ angular wedges (all $3! = 6$ distance rankings $\kappa$) radiating from $O$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.68\textwidth]{fig09_in_front_of_n3_bisectors}
+  \caption{Exact \texttt{in\_front\_of} bisector arrangement $\cA_F(3)$ for $A=(0,0)$, $B=(4,0)$, $C=(1,3)$. All three perpendicular bisectors are forced by Euclidean geometry to meet at the circumcenter $O = (2, 1)$, slicing $\R^2$ into exactly $6$ convex distance-order sectors $\kappa \in S_3$.}
+  \label{fig:in_front_of_n3}
+\end{figure}
+
+At $n=4$, the geometry eliminates at least $6$ of the $24$ possible distance rankings in \emph{every} planar configuration:
+\begin{itemize}[leftmargin=1.8em]
+  \item If $D$ lies inside $\triangle ABC$, $D$ can \emph{never} be the farthest object: any circle centered at the robot enclosing $A, B, C$ is convex and must enclose $D$ as well.
+  \item In any convex quadrilateral $ABCD$ (Figure~\ref{fig:n4_delaunay}), the interior angles sum to $360^\circ$, so one opposite pair has sum strictly greater than $180^\circ$ (say $\angle B + \angle D > 180^\circ$). That opposite pair defines the Delaunay diagonal and may appear as the two closest objects, whereas the \emph{other} opposite pair $\{A, C\}$ can \emph{never} be the two closest (nor $\{B, D\}$ the two farthest).
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig11_n4_delaunay_flip}
+  \caption{The $n=4$ \emph{Delaunay flip} governing $\cA_F(4)$ in a convex quadrilateral. Depending on whether vertex $D$ lies inside (a) or outside (b) the circumcircle of $\triangle ABC$, the feasible closest opposite pair flips cleanly between $\{B, D\}$ and $\{A, C\}$.}
+  \label{fig:n4_delaunay}
+\end{figure}
+
+\paragraph{Formalization.}
+\litbadge{} Expanding the squared distance difference reveals a classical paraboloid-lifting structure:
+\begin{equation}
+  \|q - p_b\|^2 - \|q - p_a\|^2 = \underbrace{(2 p_a \cdot q - \|p_a\|^2)}_{H_a(q)} - \underbrace{(2 p_b \cdot q - \|p_b\|^2)}_{H_b(q)}.
+\end{equation}
+The affine functions $H_i(q)$ are the tangent planes to the paraboloid $z = \|x\|^2$ in $\R^3$ at $(p_i, \|p_i\|^2)$. Therefore:
+\begin{itemize}[leftmargin=1.8em]
+  \item $a <_F b$ holds if and only if $H_a(q) > H_b(q)$;
+  \item the order-$1$ Voronoi diagram is the projection of the upper envelope of $\{H_i\}$, and the order-$k$ Voronoi diagram is the projection of the $k$-th level;
+  \item our partition $\cA_F(P)$ is the \textbf{complete overlay of all order-$k$ Voronoi diagrams} for $k = 1, \dots, n-1$.
+\end{itemize}
+Equivalently, the affine map $\psi(q) = (-H_1(q), \dots, -H_n(q))$ embeds $\R^2$ as a $2$-dimensional affine plane $E_P \subset \R^n$ slicing the \emph{braid arrangement} $\mathcal{B}_n = \{u_a = u_b : a < b\}$, whose dual polytope is the permutahedron $\Pi_{n-1}$. Thus the adjacency graph of $\cA_F(P)$ (\textbf{R3} transitions) is an induced planar subgraph of the $1$-skeleton of $\Pi_{n-1}$. By the classical unfolding theorem of Bennett--Hays, Zaslavsky, and Good--Tideman \citep{good1977stirling}, the maximum number of realizable distance rankings in $\R^d$ equals the sum of the first $d+1$ unsigned Stirling numbers of the first kind $c(n, k)$. In the plane ($d=2$):
+\begin{equation}
+  F_F(n) = c(n, n) + c(n, n-1) + c(n, n-2)
+  = 1 + \binom{n}{2} + 2\binom{n}{3} + 3\binom{n}{4}
+  = \frac{3n^4 - 10n^3 + 21n^2 - 14n + 24}{24}
+  = \frac{1}{8}n^4 + O(n^3).
+  \label{eq:FF_count}
+\end{equation}
+
+\adaptbadge{} Every cell of $\cA_F(P)$ is a convex polygon labeled by a unique permutation $\kappa \in S_n$. Unlike $\cA_L(P)$, no cyclic cells or singularities at landmarks exist. As an immediate corollary of the permutahedron geometry, crossing a single \textbf{R3} bisector $h_{ab}^F = 0$ can only swap two \emph{adjacent} elements in $\kappa$---any non-adjacent jump violates \textbf{E2} or flags sensor noise.
+
+\subsection{The Joint Overlay $\cA_{LF}(P)$ and the $\SE$ Cone Fiber}
+\label{subsec:overlay_and_fiber}
+
+\adaptbadge{} Superimposing the $\binom{n}{2}$ lines $\ell_{ab}$ and the $\binom{n}{2}$ bisectors $b_{cd}$ yields $n(n-1)$ straight lines in $\R^2$. In strong general position (no right or isosceles triangles, no accidental alignment between lines and circumcenters), every lateral line crosses every bisector transversely at a simple vertex ($d=2$), creating $\binom{n}{2}^2$ mixed intersections. By Euler's formula (for $n \ge 2$):
+\begin{equation}
+  F_{LF}(n) = F_L(n) + F_F(n) - 1 + \binom{n}{2}^2
+  = 1 + 2\binom{n}{2} + n(n-2) + 2\binom{n}{3} + 6\binom{n}{4} + \binom{n}{2}^2
+  = \frac{1}{2}n^4 + O(n^3).
+  \label{eq:FLF_count}
+\end{equation}
+
+\paragraph{Exact cross-check with the \emph{Semantic States} baseline.}
+Formula~\eqref{eq:FLF_count} matches the exact state counts observed in the project baseline:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{$n=2$:} one line and one orthogonal bisector yield $F_{LF}(2) = 4$ quadrants. Adding partial views ($|\cV|=0$: $1$; $|\cV|=1$: $2$; $|\cV|=2$: $4$) gives $1 + 2 + 4 = \mathbf{7}$ states---exact match.
+  \item \textbf{$n=3$ (scalene non-right):} $F_{LF}(3) = 7 + 6 - 1 + 9 = \mathbf{21}$ base cells. For an acute triangle, $O$ sits inside $\triangle ABC$, producing $6$ interior and $15$ exterior cells (up to $1+3+12+15 = \mathbf{31}$ states). For an obtuse triangle, $O$ lies outside, giving $4$ interior and $17$ exterior cells (up to $\mathbf{33}$ states).
+  \item \textbf{$n=3$ (equilateral degeneracy):} each bisector passes through the opposite vertex, eliminating $3$ mixed crossings, yielding $F_{LF}^{\mathrm{equil}}(3) = \mathbf{18}$ base cells ($6$ interior, $12$ exterior) and $1+3+12+12 = \mathbf{28}$ states---exact match to the \texttt{3obj} baseline.
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \caption{The ``2D funnel'': exact realizable planar cell counts versus the super-exponential syntactic space $(n!)^2$ (strong general position). By $n=6$, more than $99.92\%$ of syntactic $(\pi, \kappa)$ pairs are geometrically impossible in $\R^2$.}
+  \label{tab:growth_counts}
+  \begin{tabular}{@{}rrrrrrr@{}}
+    \toprule
+    $n$ & Syntactic $(n!)^2$ & $F_L(n)$ & $F_F(n)$ & $F_{LF}(n)$ & $F_{LF}(n)/(n!)^2$ & Walls $n^2+3n$ \\
+    \midrule
+    $2$ & $4$ & $2$ & $2$ & $4$ & $100.0\%$ & $10$ \\
+    $3$ & $36$ & $7$ & $6$ & $21$ {\small(18 equil.)} & $58.3\%$ & $18$ \\
+    $4$ & $576$ & $18$ & $18$ & $71$ & $12.3\%$ & $28$ \\
+    $5$ & $14{,}400$ & $41$ & $46$ & $186$ & $1.29\%$ & $40$ \\
+    $6$ & $518{,}400$ & $85$ & $101$ & $410$ & $0.079\%$ & $54$ \\
+    Asymp. & $\sim 2\pi n(n/e)^{2n}$ & $\frac{1}{8}n^4$ & $\frac{1}{8}n^4$ & $\frac{1}{2}n^4$ & $\to 0$ super-exp. & $\Theta(n^2)$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:growth_counts} and Figure~\ref{fig:growth_curves} expose the remarkable ``2D funnel'' that powers our thesis hypothesis: a naive permutation lets you shuffle landmarks like cards ($n!$ orders), yet the robot has only \emph{two} degrees of freedom on the floor. Every straight cut can intersect each previous cut at most once, so $\Theta(n^2)$ walls produce only $\Theta(n^4)$ regions---never $(n!)^2$. At the same time, Figure~\ref{fig:n5_overlay} shows vividly why even polynomial $\frac{1}{2}n^4$ growth generates dense tangles of micro-cells by $n=5$ ($20$ lines, up to $186$ base cells), underscoring why both inference and stratified salience are indispensable.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig14_combinatorial_growth_curves}
+  \caption{(a) Exact realizable base-cell counts $F_L(n)$, $F_F(n)$, and $F_{LF}(n)$ for $n = 2 \dots 6$. (b) Ratio $F_{LF}(n)/(n!)^2$ on a logarithmic scale: Euclidean rigidity eliminates over $87\%$ of syntactic pairs at $n=4$ and over $99.92\%$ at $n=6$.}
+  \label{fig:growth_curves}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.68\textwidth]{fig13_n5_overlay_complexity}
+  \caption{Exact combined arrangement $\cA_{LF}(5)$ for five generic landmarks: $10$ lateral lines and $10$ perpendicular bisectors carve up to $186$ base cells, concentrating dozens of tiny micro-cells near the center of the scene.}
+  \label{fig:n5_overlay}
+\end{figure}
+
+\paragraph{Adding the cone visibility fiber $\cV(q, \theta)$ in $\SE$.}
+\adaptbadge{} Why does adding the camera orientation $\theta \in S^1$ not trigger a $2^n$ blow-up of visible subsets? Because a cone is a \emph{contiguous angular interval}: it cannot illuminate landmarks $1$ and $3$ while skipping landmark $2$ lying in between. Among the $n^2 + 3n$ signed surfaces in $\SE$, $2\binom{n}{2}$ relational planes and $2n$ range cylinders are strictly vertical (independent of $\theta$); only the $2n$ bearing surfaces $b_i(q,\theta) = \pm\alpha$ vary with $\theta$, slicing each $S^1$ fiber into at most $2k \le 2n$ visibility arcs. Projecting fiber-topology changes onto $\R^2$ adds $O(n^2)$ circles and circular arcs ($\angle p_i q p_j = 2\alpha$), preserving $O(n^4)$ planar cells. Because every 0D vertex in 3D must involve at least one $\theta$-dependent surface intersecting one of $O(n^4)$ vertical lines, the total number of semantic states satisfies:
+\begin{equation}
+  |\cS_{\SE}(P)| = O(n^5) \qquad \bigl(\text{tight } \Theta(n^5) \text{ worst case for large } r_{\max} \text{ and constant } \alpha\bigr),
+\end{equation}
+or $O(n^4 k_{\max})$ if at most $k_{\max}$ landmarks lie within $r_{\max}$. Finite range bounds and physical obstacles may further disconnect an equivalence class into multiple components, breaking assumption \textbf{E3} (\emph{perceptual aliasing}).
+
+\subsection{Comparison with Classical QSR Calculi and Aspect Graphs}
+\label{subsec:qsr_comparison}
+
+Table~\ref{tab:qsr_comparison} maps our $(\cV, \pi, \kappa)$ vocabulary onto the major formalisms of Qualitative Spatial Reasoning and vision theory (full strand references appear in Section~\ref{sec:strands}). The key takeaway is that \textbf{\emph{Semantic States} does not match any single prior QSR calculus}; rather, it couples three established structures: chirotopes / panoramic views ($\cA_L$) for \texttt{left\_of}, a planar section of the permutahedron / order-$k$ Voronoi overlay ($\cA_F$) for \texttt{in\_front\_of}, and an aspect graph over $\SE = \R^2 \times S^1$ for truncated-cone visibility. Notably, classical literature almost always studies $\cA_L$ (affine/projective order types) and $\cA_F$ (metric distance rankings) in isolation; exploiting the \emph{cross-constraints} between $\sigma$ and $\tau$ inside $\cA_{LF}$ is our primary theoretical lever in Section~\ref{sec:inference}.
+
+\begin{table}[t]
+  \centering
+  \caption{Structural comparison between classical QSR / vision formalisms and the \emph{Semantic States} representation $z = (\cV, \pi, \kappa)$.}
+  \label{tab:qsr_comparison}
+  \small
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Formalism & Entities \& Frame & Overlap with $(\cV, \pi, \kappa)$ & Key Structural Difference \\
+    \midrule
+    RCC-8 & Extended regions; allocentric topology & None of $(\sigma, \tau)$ on point landmarks & Homeomorphism-invariant; useful only for \texttt{on-top}/\texttt{inside}, not \textbf{R2}/\textbf{R3} walls. \\
+    Double-Cross (DCC) & Point triples $(a,b,q)$; oriented segment $a \to b$ & Captures $\sigma_{ab}(q)$ exactly (left/right side) & Splits depth at endpoints $a, b$ (15 relations), not midpoint bisector $h_{ab}^F=0$. \\
+    Dipole ($\mathcal{DRA}_{24}$) & Pairs of oriented segments & Left/right relations among segment endpoints & Binary on oriented dipoles; our landmarks are unoriented and $\sigma,\tau$ ignore $\theta$. \\
+    $\mathcal{OPRA}_m$ & Oriented points in $\SE$; angular sectors & Analogous to cone fiber $\cV(q,\theta)$ & Binary on o-points; lacks ternary distance ranking $\tau$. \\
+    Panoramic Views / LPB & Point landmarks + $360^\circ$ observer $q$ & Matches $\cA_L(P)$ exactly (\texttt{left\_of}, chirotope) & Assumes omnidirectional $360^\circ$ FOV; omits depth ranking $\tau$ ($\cA_F$). \\
+    Aspect Graphs & View-space aspects separated by visual events & Captures full $\SE$ graph architecture & Classical version tracks 3D solid edges/occlusions; here aspects are relational states. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}

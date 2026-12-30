@@ -11,6 +11,7 @@ defaults:
   seeds: [0]
 
 explorers:
+  - egocentric_frontier
   - active_frontier
   - sweep_probe
   - orbit_port
@@ -79,3 +80,66 @@ suites:
       - {n_objects: 2, kinematics: diff_drive, occlusion_3d: false}
       - {n_objects: 2, kinematics: holonomic, occlusion_3d: true}
       - {n_objects: 3, kinematics: holonomic, occlusion_3d: false}
+
+  full_stage_comparison:
+    description: "Benchmark Completo Stadi (v3.0 -> v3.1-C): Oracle, Drift zero/real/stress, Rumore CV/VLM e Filtri Raw/Hyst/HMM"
+    label: bench_full_stages
+    backend: 2d
+    n_objects_list: [2, 3]
+    layout: default
+    seeds: [0]
+    attempts: 1
+    explorers: [egocentric_frontier]
+    modes:
+      - v3.0_oracle
+      - v3.1a_odom_zero
+      - v3.1a_odom_realistic
+      - v3.1a_odom_stress
+      - v3.1b_cv_raw
+      - v3.1c_cv_hyst
+      - v3.1c_cv_hmm
+      - v3.1b_vlm_raw
+      - v3.1c_vlm_hyst
+      - v3.1c_vlm_hmm
+    controller: clf_cbf
+    kinematics: holonomic
+    nav_mode: chained
+    nav_k: 4
+
+  full_options_benchmark:
+    description: Benchmark Completo Multi-Opzione (Stadi x Oggetti x Esploratori)
+    label: bench_full_options
+    backend: 2d
+    n_objects_list: [2, 3]
+    layout: default
+    seeds: [0]
+    attempts: 1
+    explorers: [nbv_set_cover, unexplored_port, orbit_port]
+    modes:
+      - v3.0_oracle
+      - v3.1a_odom_realistic
+      - v3.1a_odom_stress
+      - v3.1b_cv_raw
+      - v3.1c_cv_hyst
+      - v3.1c_cv_hmm
+      - v3.1c_vlm_hmm
+    controller: clf_cbf
+    kinematics: holonomic
+    nav_mode: chained
+    nav_k: 4
+
+  scalable_top3_benchmark:
+    description: Benchmark Scalabile Top-3 (K_MAX=3, 3..8 oggetti, Egocentric Frontier)
+    label: bench_scalable_top3
+    backend: 2d
+    n_objects_list: [3, 5, 6, 8]
+    layout: default
+    seeds: [0]
+    attempts: 1
+    explorers: [egocentric_frontier]
+    modes: [v3.1_ego]
+    max_visible_objects: 3
+    controller: clf_cbf
+    kinematics: holonomic
+    nav_mode: chained
+    nav_k: 3

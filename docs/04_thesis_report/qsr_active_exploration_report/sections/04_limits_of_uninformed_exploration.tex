@@ -1,0 +1,65 @@
+\section{Limits of Uninformed Exploration and Scalability Constraints}
+\label{sec:bottleneck}
+
+If the baseline \texttt{v3.0/v3.1} explorers already achieve $0$ collisions and $99.8\%$--$100\%$ weighted $\SE$ volume coverage, why not simply run them on every environment? This section quantifies the exact physical wall they hit, diagnoses the geometric origin of tiny \emph{sliver cells}, and explains why rigid \texttt{Top-K} pruning is not a satisfactory answer.
+
+\subsection{Empirical Physical-Time Bottleneck}
+
+Table~\ref{tab:bottleneck_empirical} compiles the exploration steps and equivalent $1\times$ physical execution times (control period $\Delta t = 0.05\,\mathrm{s}$) observed in the \texttt{v3.1} egocentric baseline, while Figure~\ref{fig:exploration_bottleneck} contrasts these durations against a realistic laboratory budget ($1$--$5\,\mathrm{min}$ per mapping run).
+
+\begin{table}[h]
+  \centering
+  \caption{Indicative physical exploration times of exhaustive frontier mapping in the \texttt{v3.1} egocentric pipeline ($\Delta t = 0.05\,\mathrm{s}$ per control step).}
+  \label{tab:bottleneck_empirical}
+  \begin{tabular}{@{}clcc@{}}
+    \toprule
+    \textbf{Objects ($n$)} & \textbf{Configuration} & \textbf{Exploration steps} & \textbf{Equiv.\ physical time ($1\times$)} \\
+    \midrule
+    $3$ & Full (\texttt{odom + layer1\_cv + HMM}) & $\sim 19{,}000$--$29{,}000$ & $\sim 16$--$24\,\mathrm{min}$ \\
+    $4$ & \texttt{Top-3} cut & $\sim 40{,}000$--$44{,}000$ & $\sim 33$--$37\,\mathrm{min}$ \\
+    $5$ & \texttt{Top-3} cut & $\sim 59{,}000$--$60{,}000$ & $\sim 49$--$50\,\mathrm{min}$ \\
+    $6$ & \texttt{Top-3} cut (full $> 1\,\mathrm{h}$) & $\sim 70{,}000$ & $\sim 58\,\mathrm{min}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.78\textwidth]{fig06_exploration_bottleneck}
+  \caption{Equivalent $1\times$ real-robot exploration time (bars with range whiskers) across $n = 3$--$6$ objects in the \texttt{v3.1} baseline compared to a practical laboratory budget of $1$--$5\,\mathrm{min}$ (shaded green band). Even with a rigid \texttt{Top-3} truncation, exhaustive mapping quickly becomes physically prohibitive.}
+  \label{fig:exploration_bottleneck}
+\end{figure}
+
+Exact \texttt{v3.0} multi-object scalability benchmarks reinforce the same story from the graph-size perspective: using \texttt{nbv\_set\_cover} (already $6.4\times$--$11.4\times$ faster than naive frontier exploration), total graph size grows from $7$ nodes / $14$ edges ($n=2$) to $28$ / $85$ ($n=3$), $93$ / $284$ ($n=4$ touching cluster), $224$ / $772$ ($n=5$), and $916$ / $2{,}961$ ($n=10$), driving step counts from $4{,}433$ to $261{,}768$ even with a noise-free oracle. Yet remarkably, weighted $\SE$ volume coverage remains $99.79\%$ even at $n=10$---meaning the vast majority of the missing effort is trapped chasing geometrically tiny cells.
+
+\subsection{Sliver Cells and the Spatial Nyquist Threshold}
+
+When $\binom{n}{2}$ lateral lines and $\binom{n}{2}$ perpendicular bisectors intersect inside a bounded room, they carve out dozens of narrow triangular and quadrilateral pockets (\emph{sliver cells}) whose areas fall around $0.05$--$0.15\,\mathrm{m}^2$. Under real camera + VLM perception, attempting to discover, stabilize, and traverse such slivers is futile because the cell width drops below the combined physical uncertainty scale.
+
+\adaptbadge{} We express this repeatability limit as a \emph{spatial Nyquist threshold} on a cell's maximum inscribed radius $r_{\mathrm{in}}$ and angular span $\Delta\theta$:
+\begin{equation}
+  r_{\mathrm{in}} \gtrsim \max(\Delta_{\mathrm{wall}},\; v \cdot \tau) \approx 0.25\text{--}0.35\,\mathrm{m}
+  \quad (\text{area} \gtrsim 0.30\text{--}0.50\,\mathrm{m}^2),
+  \qquad \Delta\theta \gtrsim 15^\circ\text{--}25^\circ,
+  \label{eq:nyquist}
+\end{equation}
+where $\Delta_{\mathrm{wall}}$ captures perceptual wall-localization jitter ($\Delta_L \approx 0.03$--$0.08\,\mathrm{m}$ for horizontal \texttt{left\_of} ordering versus $\Delta_F \approx 0.20$--$0.35\,\mathrm{m}$ for monocular \texttt{in\_front\_of} depth ordering), and $v \cdot \tau$ is the distance traveled between a VLM inference and its temporal confirmation ($\tau \approx 0.15$--$0.35\,\mathrm{s}$ at $3$--$10\,\mathrm{Hz}$). Note that the robot's physical footprint radius is itself $R_{\mathrm{robot}} \approx 0.30\,\mathrm{m}$. Figure~\ref{fig:nyquist_slivers} visualizes this exact split on a concrete $4$-object arrangement inside a $6 \times 6\,\mathrm{m}$ room: broad outer sectors are easily navigable, while clustered intersections near the middle collapse below $r_{\mathrm{in}} = 0.30\,\mathrm{m}$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.72\textwidth]{fig07_nyquist_sliver_cells}
+  \caption{Exact combined line-and-bisector arrangement $\cA_{LF}(4)$ inside a $6 \times 6\,\mathrm{m}$ room. Cells whose maximum inscribed circle satisfies $r_{\mathrm{in}} \ge 0.30\,\mathrm{m}$ (emerald) are reliably observable and traversable; central sliver cells below the Nyquist threshold (crimson) act primarily as geometric noise under real perception.}
+  \label{fig:nyquist_slivers}
+\end{figure}
+
+\subsection{Rejecting Hard \texttt{Top-K}: Stratified Salience and Minimal Backbones}
+
+A tempting engineering shortcut is rigid \texttt{Top-K} truncation (keeping only the $3$ closest visible landmarks). While it trims graph size, it discards \emph{presence awareness}: if five objects sit inside the camera's FOV, the robot's semantic state should still record that all five are present. Combinatorial blow-up comes not from listing $n$ objects in $\cV(x)$, but from tracking all $\binom{n}{2}$ pairwise \texttt{left\_of} and \texttt{in\_front\_of} relations even among distant, tiny, or background items.
+
+This motivates two complementary research axes pursued alongside active QSR inference:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Axis A -- Dynamic Stratified Salience} \thesisbadge{}: keep \emph{all} visible landmarks in $\cV(x)$ (Tier~0: presence, always active), enable robust 2D horizontal \texttt{left\_of} relations on medium/high-salience landmarks (Tier~1), and enable noise-sensitive \texttt{in\_front\_of} depth relations \emph{only} on primary nearby landmarks with non-marginal depth separation (Tier~2).
+  \item \textbf{Axis B -- Minimal Navigable Backbone} \thesisbadge{}: when the task is reliable point-to-point navigation rather than $100\%$ cell coverage, the map only needs a connected dominating subset of macro-states ($O(n)$ conceptually) that preserves both topological connectivity and physical executability under egocentric wall-pushing control. We formalize how to measure this lower bound via a progressive pruning \emph{breakdown curve} in Section~\ref{sec:phase4}.
+\end{enumerate}
+
+The thesis research strategy therefore combines smarter representation (Axes A and B) with \emph{fundamentally smarter exploration}: exploiting Euclidean combinatorial geometry so the robot does not have to visit every cell blindly in the first place.

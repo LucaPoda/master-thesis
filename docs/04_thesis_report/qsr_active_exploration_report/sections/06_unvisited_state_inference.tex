@@ -1,0 +1,157 @@
+\section{Mathematical Model for Unvisited State Inference}
+\label{sec:inference}
+
+Armed with the exact combinatorial geometry of $\cA_{LF}(P)$, we now formalize how an agent can deduce states and transitions it has \emph{never physically visited}. An intuitive analogy is solving a \textbf{Sudoku puzzle}: every complete compatible grid corresponds to a candidate global qualitative map $h \in \cH_t$, while every individual square corresponds to a semantic state $z$. We never label states by hand in isolation; instead, we prune inconsistent global maps from $\cH_t$, and the status of every unvisited state falls out automatically from what the surviving maps agree or disagree on.
+
+\subsection{Central Research Hypothesis ($H_{\mathrm{QSR}}$) and Two-Level Architecture}
+\label{subsec:hypothesis_twolevel}
+
+\begin{hypothesis}[Central QSR Active Exploration Hypothesis $H_{\mathrm{QSR}}$]
+\thesisbadge{} Given $n$ distinct point landmarks $P \subset \R^2$ observed through a truncated cone $(r_{\min}, r_{\max}, \alpha)$, Euclidean geometry compresses the syntactic state space $(n!)^2$ into $\Theta(n^4)$ base cells and $O(n^5)$ states in $\SE$. Consequently, a metric-free agent need not visit every cell exhaustively: starting from a short \emph{Fast Initial Tour}, it can prune impossible combinations via QSR realizability, infer mandatory unvisited states, direct active probes solely toward genuine residual ambiguities, and verify inferred transitions lazily during navigation.
+\end{hypothesis}
+
+This central claim decomposes into three falsifiable sub-hypotheses:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{$H_1$ (Structured pruning and zero false negatives):} cross-relation Euclidean constraints between $\sigma$ and $\tau$ eliminate $>87\%$ ($n=4$) to $>99.9\%$ ($n=6$) of syntactic pairs while guaranteeing zero false-impossible classifications in the noise-free free plane.
+  \item \textbf{$H_2$ (Parsimonious information-seeking exploration):} selecting probes maximizing expected information gain per unit travel cost significantly reduces exploration steps and physical time compared to uninformed frontier exploration.
+  \item \textbf{$H_3$ (Lazy on-demand verification):} because \texttt{EgocentricImageController} can push across $u \xrightarrow{w} v$ using only the current image, inferred states can be confirmed or pruned on demand during navigation while preserving high navigation success.
+\end{itemize}
+
+\paragraph{Why a Two-Level separation is mathematically mandatory.}
+Pure relational signs $(\sigma, \tau)$ and the cone's angular aperture $2\alpha$ are completely \textbf{invariant under direct similarities} $\Sim$ (translations, rotations, and uniform scaling): enlarging an entire room by $10\times$ leaves every single sign unchanged. That gives topological reachability (\emph{``cross $h_{BC}^L$, then $h_{AB}^F$''}) for free, but pure signs alone \emph{cannot} distinguish a cell $1.5\,\mathrm{m}$ away from a far crossing of two nearly parallel edges $40\,\mathrm{m}$ away---nor can they know where physical room walls or furniture block the robot.
+
+Worse, adding $r_{\max}$ alone suffers from a subtle \emph{``shrinking trick''}: a constraint solver could falsely certify a distant crossing as reachable inside $r_{\max}$ simply by imagining all landmarks compressed into a $2\,\mathrm{cm}$ square! Breaking scale invariance honestly without reverting to global metric SLAM requires only lightweight physical priors: a minimum physical separation between distinct landmarks ($\|p_a - p_b\| \ge d_{\min}$, e.g.\ $0.4$--$0.5\,\mathrm{m}$) together with observed cone-border events. This yields a clean \textbf{Two-Level inference architecture} (Table~\ref{tab:two_levels}).
+
+\begin{table}[h]
+  \centering
+  \caption{Two-Level separation between scale-invariant QSR realizability and physical room feasibility.}
+  \label{tab:two_levels}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Level} & \textbf{Constraints enforced} & \textbf{Key mathematical property} & \textbf{Role in the state graph} \\
+    \midrule
+    \textbf{Level 1} (Pure QSR) & Signs $(\sigma, \tau)$, 2D realizability (\texttt{V1--V5}), cone angle $2\alpha$ & $100\%$ $\Sim$-invariant; \textbf{zero false negatives} in free $\R^2$ & Prunes impossible combinations ($>87\%$--$99.9\%$) and updates $\cH_t$. \\
+    \textbf{Level 2} (Physical) & $d_{\min}, r_{\min}, r_{\max}$, Nyquist $r_{\mathrm{in}}$, observed \texttt{blocked}$(w)$ events & Breaks scale invariance; accounts for room walls \& obstacles & Demotes unreachable/sliver cells without corrupting Level-1 $\cH_t$. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Sweep Lifting and Formal Definition of the Version Space $\cH_t$}
+\label{subsec:version_space}
+
+Up to time $t$, the robot logs an event-triggered history $\cO_{0:t} = (z_0, e_1, z_1, \dots, e_t, z_t)$ with events $e_k \in \{\mathrm{rot}(g_i^\pm),\; \mathrm{trans}(g_i^{\min/\max}),\; \mathrm{trans}(h_{ab}^L),\; \mathrm{trans}(h_{ab}^F),\; \mathrm{blocked}(w)\}$. By grouping observed states into connected components linked purely by \textbf{R1} rotation edges (\emph{Sweep clusters} $C_1, \dots, C_m$), each cluster merges into a partial planar signature $\tilde{\omega}_r = (\tilde{\sigma}_r, \tilde{\tau}_r) \in \{-1, +1, \bot\}^{\binom{n}{2}}$ (where $\bot$ marks pairs not yet co-observed at stop $q_r$), together with the observed co-visible subsets $\cF_r$ and cyclic bearing order. Translational edges $C_r \xrightarrow{w} C_{r'}$ record direct cell adjacency across wall $w$.
+
+\adaptbadge{} Quotienting the general-position configuration space $(\R^2)^n_{\mathrm{gen}}$ by $\Sim$ yields the low-dimensional continuous \emph{shape space} $\cC_n = (\R^2)^n_{\mathrm{gen}} / \Sim$ of real dimension $2n - 4$ (fixing $p_1=(0,0)$ and $p_2=(1,0)$, a triangle depends on only $2$ real coordinates). Further quotienting $\cC_n$ by combinatorial equivalence ($P \equiv_{\mathrm{QSR}} P'$ whenever $\cA_{LF}(P)$ and $\cA_{LF}(P')$ share the same labeled cell-and-adjacency graph $G_{LF}$) yields the \emph{finite} prior hypothesis space $\cH_0 = \cC_n / {\equiv_{\mathrm{QSR}}}$. Each $h \in \cH_0$ uniquely determines the set $\cS_1(h)$ of Level-1 realizable states.
+
+\begin{definition}[QSR Version Space at Time $t$ (Level 1)]
+Following classical Version Space theory in machine learning and constraint networks in QSR, the set of hypotheses consistent with the non-obstacle history $\cO_{0:t}^{(1)}$ is
+\begin{equation}
+  \cH_t = \Bigl\{\, h \in \cH_0 \;\Big|\; \exists\, P \in h,\; \exists\, q_{1:m} \in (\R^2)^m \text{ s.t. } (P, q_{1:m}) \models \cO_{0:t}^{(1)} \,\Bigr\},
+\end{equation}
+where satisfaction requires (i) cell consistency ($\tilde{\omega}_r$ matches $\omega(q_r) \in V_{LF}(h)$), (ii) adjacency consistency ($C_r \xrightarrow{w} C_{r'}$ matches a 1D wall face in $E_{LF}(h)$), and (iii) angular cone consistency (every $\cV \in \cF_r$ fits inside a sector of width $\le 2\alpha$ respecting the cyclic sweep order).
+\end{definition}
+
+Under exact perception, $\cH_0 \supseteq \cH_1 \supseteq \dots \supseteq \cH_t \neq \emptyset$ shrinks monotonically. Crucially, \textbf{a physical obstacle event \texttt{blocked}$(w)$ is excluded from $\cO_{0:t}^{(1)}$}: a wall in the room never invalidates Euclidean landmark geometry.
+
+\subsection{Hierarchy of Euclidean Realizability Constraints (\texttt{V1--V5})}
+\label{subsec:constraints_v1_v5}
+
+Five progressive constraint families filter invalid states and prune $\cH_t$:
+\begin{description}[leftmargin=2.0em]
+  \item[\texttt{V1} (Intra-state order \& cone convexity) \adaptbadge{}:] For every state observable with $\alpha < \pi/2$, both $\tau|_{\cV}$ and $\sigma|_{\cV}$ must be strict acyclic total orders (a $3$-cycle in $\sigma|_{\cV}$ implies $q \in \conv(P|_{\cV})$, requiring an angular span $> \pi > 2\alpha$).
+  \item[\texttt{V2} (Transition rules \texttt{R1--R3} \& permutahedron) \adaptbadge{}:] Under \textbf{E2}, \textbf{R1} preserves $(\sigma, \tau)$; \textbf{R2} flips $\sigma_{ab}$ only for adjacent elements in $\pi$; \textbf{R3} flips $\tau_{ab}$ only for adjacent elements in $\kappa$ (edges of $\Pi_{n-1}$).
+  \item[\texttt{V3} (Chirotope / Grassmann--Pl\"{u}cker axioms on $\cA_L$) \litbadge{}:] Cyclic antisymmetry, the $4$-point interiority axiom (if $d \in \intset(\triangle abc)$, $d$ is never leftmost or rightmost in $\pi$), and the $5$-point three-term Grassmann--Pl\"{u}cker sign relation (forbidding crossing-diagonal separations like $(A,C,B,D)$). Necessary and sufficient for $\cA_L$ realizability for all $n \le 8$.
+  \item[\texttt{V4} (Voronoi / unfolding constraints on $\cA_F$) \litbadge{}:] Circumcenter concurrency for every triple, non-maximality of interior points ($d \in \intset(\triangle abc)$ is never farthest in $\kappa$), and the $4$-point Delaunay opposite-angle rule (Figure~\ref{fig:n4_delaunay}).
+  \item[\texttt{V5} (Cross-relation $\sigma \leftrightarrow \tau$ triple theorems) \adaptbadge{}\,\thesisbadge{}:] Even when $\pi$ is valid in $\cA_L$ and $\kappa$ is valid in $\cA_F$, their \emph{pairing} $(\pi, \kappa)$ is tightly coupled. Consider any non-collinear triple $\{X, M, Y\}$ seen from outside $\conv\{X,M,Y\}$ with lateral order $\pi|_{\{X,M,Y\}} = (X, M, Y)$. Visually, either $M$ sits \emph{in front of} segment $XY$ (inside $\triangle qXY$, the \emph{vertex sector}, $\chi(X,Y,M) = -1$), or $M$ sits \emph{behind} segment $XY$ (the \emph{side sector}, $\chi(X,Y,M) = +1$). Three exact theorems govern this pairing (Figure~\ref{fig:cross_theorems}):
+\end{description}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig15_cross_constraints_theorems}
+  \caption{Geometric intuition behind the cross-relation theorems coupling \texttt{left\_of} and \texttt{in\_front\_of} on any triple $\{X, M, Y\}$ with $\pi = (X, M, Y)$. (a) Theorem~\ref{thm:vertex_barrier}: in the vertex sector, $M$ lies strictly inside $\triangle qXY$ and therefore inside the circular arc of radius $\max(\|X-q\|, \|Y-q\|)$. (b) Theorem~\ref{thm:side_obtuse}: in the side sector, $M$ can be closest only if it lies strictly inside the Thales circle on diameter $XY$ ($\angle XMY > 90^\circ$).}
+  \label{fig:cross_theorems}
+\end{figure}
+
+\begin{theorem}[Vertex-Sector Convexity Depth Barrier]
+\label{thm:vertex_barrier}
+If $\pi(q)|_{\{X,M,Y\}} = (X, M, Y)$ and $\chi(X, Y, M) = -1$ (so $M \in \intset(\triangle qXY)$), then $M$ can never be the farthest landmark of the triple:
+\begin{equation}
+  \kappa(q)|_{\{X,M,Y\}} \notin \bigl\{(X, Y, M),\; (Y, X, M)\bigr\}.
+\end{equation}
+\end{theorem}
+\begin{proof}
+Since $M \in \intset(\triangle qXY)$, there exist $\lambda_0, \lambda_1, \lambda_2 > 0$ summing to $1$ such that $M = \lambda_0 q + \lambda_1 X + \lambda_2 Y$. Subtracting $q$ and applying the triangle inequality gives
+\[
+  \|M - q\| = \|\lambda_1(X - q) + \lambda_2(Y - q)\|
+  \le \lambda_1\|X - q\| + \lambda_2\|Y - q\|
+  < (\lambda_1 + \lambda_2)\max\bigl(\|X - q\|, \|Y - q\|\bigr)
+  < \max\bigl(\|X - q\|, \|Y - q\|\bigr). \qedhere
+\]
+\end{proof}
+
+\begin{corollary}[Single-Frame Orientation Identification]
+\label{cor:single_frame}
+If a single frame shows $\pi|_{\{X,M,Y\}} = (X, M, Y)$ while $M$ is farthest ($\tau_{XM} = +1 \land \tau_{YM} = +1$), then necessarily $\chi(X, Y, M) = +1$, instantaneously fixing the triple's orientation and halving the hypothesis space.
+\end{corollary}
+
+\begin{theorem}[Side-Sector Obtuse-Angle Rule]
+\label{thm:side_obtuse}
+If $\pi(q)|_{\{X,M,Y\}} = (X, M, Y)$ and $\chi(X, Y, M) = +1$ (side sector of $XY$), there exists a viewpoint $q$ in that sector where $M$ is closest ($\kappa|_{\{X,M,Y\}} \in \{(M,X,Y), (M,Y,X)\}$) if and only if $\angle XMY > 90^\circ$.
+\end{theorem}
+\begin{proof}
+($\Leftarrow$) If $\angle XMY > 90^\circ$, by Thales' theorem $M$ lies strictly inside the circle of diameter $XY$. Its midpoint $P_0 = (X+Y)/2$ satisfies $\|P_0 - M\| < \|P_0 - X\| = \|P_0 - Y\|$, so by continuity a neighborhood of $P_0$ inside the side sector preserves this inequality.
+($\Rightarrow$) Assume $\angle XMY \le 90^\circ$. Applying a similarity in $\Sim$, set $X = (-1, 0)$, $Y = (1, 0)$, and $M = (x_M, y_M)$ with $y_M > 0$ and $x_M^2 + y_M^2 \ge 1$. Any $q = (x, y)$ in the side sector satisfies $y < 0$ and segment $qM$ intersects open segment $XY$. If $|x_M| < 1$, the inequalities $\|q-M\|^2 < \|q-X\|^2$ and $\|q-M\|^2 < \|q-Y\|^2$ rewrite as $x_M^2 + y_M^2 - 1 < 2x(1+x_M) + 2yy_M$ and $x_M^2 + y_M^2 - 1 < 2x(x_M - 1) + 2yy_M$; multiplying by $(1 - x_M) > 0$ and $(1 + x_M) > 0$ and summing eliminates $x$, giving $0 \le 2(x_M^2 + y_M^2 - 1) < 4yy_M < 0$, a contradiction. If $x_M \ge 1$ (and symmetrically for $x_M \le -1$), since $qM$ crosses open segment $XY$ with $y < 0 < y_M$, we must have $x < 1$; then $(q - \frac{Y+M}{2}) \cdot (M - Y) = (x - \frac{1+x_M}{2})(x_M - 1) + (y - \frac{y_M}{2})y_M < 0$, implying $\|q - Y\| < \|q - M\|$ everywhere in the sector.
+\end{proof}
+
+\begin{theorem}[Pasch Law for Bounded Middle-Depth Pockets]
+\label{thm:pasch}
+In an acute triangle $\triangle XMY$, within side sector $XY$ ($\chi(X,Y,M) = +1$), the bounded exterior cell with middle-depth order $\kappa = (X, M, Y)$ exists if and only if $\|X - M\| < \|X - Y\|$.
+\end{theorem}
+\begin{proof}
+Such a cell exists if and only if bisector $b_{MY}$ enters side sector $XY$ by crossing the open segment $XY$. Passing through the midpoint of $MY$, by Pasch's axiom $b_{MY}$ exits $\triangle XMY$ through open segment $XY$ if and only if $X$ and $Y$ lie on opposite sides of $b_{MY}$, i.e., $\|X - M\| < \|X - Y\|$.
+\end{proof}
+
+\begin{corollary}[Exact Classification for $n=3$]
+\thesisbadge{} Every generic (scalene, non-right) $3$-landmark configuration belongs to one of exactly
+\begin{equation}
+  |\cH_0^{(3)}| = \underbrace{2}_{\chi \in \{\pm 1\}} \times \underbrace{3! = 6}_{\text{edge-length order}} \times \underbrace{2}_{\text{acute vs.\ obtuse}} = \mathbf{24}
+\end{equation}
+combinatorial types of $\cA_{LF}(3)$, each uniquely fixing all $15$ (acute) or $17$ (obtuse) exterior cells and all \textbf{R2}/\textbf{R3} edges.
+\end{corollary}
+
+For $n \ge 4$, projecting any candidate state $(\pi, \kappa)$ onto all $\binom{n}{3}$ triples tests Theorems~\ref{thm:vertex_barrier}--\ref{thm:pasch} locally in $O(n^3)$ time (path-consistency style pruning), immediately eliminating inconsistent candidates.
+
+\subsection{Five-Class State and Edge Taxonomy}
+\label{subsec:taxonomy}
+
+Given $\cH_t$ and the Level-1 state set $\cS_1(h)$ of each hypothesis $h \in \cH_t$, every candidate state $z$ (and identically every candidate edge $e$) receives one of five operational labels:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Confirmed ($\cS_t^{\mathrm{conf}}$):} physically observed in $\cO_{0:t}$.
+  \item \textbf{Inferred Certain ($\cS_t^{\mathrm{cert}}$):} $z \in \bigl(\bigcap_{h \in \cH_t} \cS_1(h)\bigr) \setminus \cS_t^{\mathrm{conf}}$ --- guaranteed to exist in free $\R^2$ across \emph{all} surviving hypotheses; ready for lazy on-demand navigation.
+  \item \textbf{Hypothetical / Ambiguous ($\cS_t^{\mathrm{hyp}}$):} $z \in \bigl(\bigcup_{h \in \cH_t} \cS_1(h)\bigr) \setminus \bigl(\bigcap_{h \in \cH_t} \cS_1(h)\bigr)$ --- exists only in a subset of $\cH_t$; primary target for active probing.
+  \item \textbf{Impossible ($\cS_t^{\mathrm{imp}}$):} $z \notin \bigcup_{h \in \cH_t} \cS_1(h)$ --- permanently pruned with zero false negatives at Level~1.
+  \item \textbf{Physically Blocked / Out-of-Range ($\cS_t^{\mathrm{blk}}$, Level~2):} belongs to $\cS_t^{\mathrm{cert}} \cup \cS_t^{\mathrm{hyp}}$ mathematically, but fails physical feasibility ($r_{\max}/d_{\min}$, Nyquist $r_{\mathrm{in}}$, or observed \texttt{blocked}$(w)$).
+\end{enumerate}
+
+\subsection{Complete Worked Example ($n=3$) and the Structural Jump to $n=4$}
+\label{subsec:worked_n3_n4}
+
+Consider our hidden acute scalene triangle $A=(0,0)$, $B=(4,0)$, $C=(1,3)$ ($\chi = +1$, $AC = \sqrt{10} < AB = 4 < BC = \sqrt{18}$, circumcenter $O=(2,1)$). Out of $36$ syntactic full-view pairs $(\pi, \kappa)$, exactly $15$ exterior cells exist (plus $16$ partial views, $31$ total states). Suppose the robot performs only a \emph{half-arc tour} from side $AB$ around $B$ and $C$ (Figure~\ref{fig:overlay_n3}), \textbf{never visiting side $AC$ or vertex $A$}:
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.72\textwidth]{fig12_overlay_n3_worked}
+  \caption{Exact combined arrangement $\cA_{LF}(3)$ for $A=(0,0)$, $B=(4,0)$, $C=(1,3)$ at Step~3 of the worked example. After traversing only the half-arc $z_1 \to z_8$ around $B$ and $C$ (crimson), the entire unvisited side $AC$ and vertex $A$ ($4$ emerald cells) are inferred with $100\%$ certainty, leaving only $3$ bounded amber middle-depth pockets ambiguous.}
+  \label{fig:overlay_n3}
+\end{figure}
+
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Step 0 (Prior):} $|\cH_0| = 24$; all $36$ full-view pairs are hypothetical.
+  \item \textbf{Step 1 (Single frame $z_1$):} Observing $\pi = (A, C, B)$, $\kappa = (A, B, C)$ sees $C$ centered laterally yet farthest in depth. By Corollary~\ref{cor:single_frame}, $\chi(A,B,C) = +1$ immediately: $|\cH_1|$ drops from $24 \to \mathbf{12}$, $6$ vertex-sector pairs are proved impossible, and $5$ other unbounded side-sector states are inferred with certainty.
+  \item \textbf{Step 2 (Short arc around $B$, $z_1 \to z_4$):} Observing both $(B,A,C)$ and $(B,C,A)$ inside vertex sector $B$ rules out triangles obtuse at $A$ or $C$ (whose acute vertices contain only $1$ cell each): $|\cH_4|$ drops from $12 \to \mathbf{8}$.
+  \item \textbf{Step 3 (Continue around $C$, $z_4 \to z_8$):} Observing two cells inside vertex sector $C$ eliminates the obtuse-at-$B$ hypotheses too, proving $\triangle ABC$ strictly \textbf{acute}: $|\cH_8| = \mathbf{6}$ (only the $6$ edge-length orders remain). Without ever visiting the left half of the scene, \textbf{all $4$ full-view cells of side $AC$ and vertex $A$} (plus all $16$ partial views: $28/31$ total states!) are guaranteed with $100\%$ certainty, $18/36$ pairs are proved impossible, and only $6$ hypothetical candidates remain (arranged as $3$ mutually exclusive pairs for the $3$ edge-length bits via Theorem~\ref{thm:pasch}, corresponding to the $3$ bounded amber pockets in Figure~\ref{fig:overlay_n3}).
+  \item \textbf{Step 4 ($2$ active probes):} Probing just two of those pockets (say $AB < BC$ and $AC < AB$) deduces $AC < BC$ by transitivity, collapsing $|\cH| = 1$ and uniquely determining all $15$ exterior cells and $21$ impossible pairs.
+\end{enumerate}
+
+\paragraph{What changes structurally at $n=4$?}
+Moving from $n=3$ to $n=4$ ($576$ syntactic pairs, $71$ base cells) introduces three genuinely new phenomena absent at $n=3$: (1) \textbf{order-type bifurcation} between convex quadrilaterals ($14$ outer $\pi$) and interior-point triangles ($12$ outer $\pi$); (2) a \textbf{four-point Delaunay flip ambiguity} ($\angle A + \angle C \gtrless 180^\circ$, Figure~\ref{fig:n4_delaunay}) invisible to any single triple taken alone; and (3) \textbf{crossings between disjoint landmark pairs} ($3$ in $\cA_L$, $3$ in $\cA_F$, $36$ mixed $\ell_{ab} \cap b_{cd}$), whose relative order depends on continuous metric ratios. Consequently, hand-enumerating $\cH_0$ becomes impractical for $n \ge 4$, motivating the scalable Two-Engine representation developed next.

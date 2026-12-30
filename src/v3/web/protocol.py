@@ -60,9 +60,16 @@ def make_tick(
     min_clearance: Optional[float],
     collisions: int,
     trajectory_delta: Sequence[Mapping[str, Any]],
-    est_pos: Optional[Mapping[str, Sequence[float]]] = None,
     frontier_candidates: Optional[Sequence[Sequence[float]]] = None,
     planned_path: Optional[Sequence[int]] = None,
+    odom_pose: Optional[Sequence[float]] = None,
+    odom_trajectory_delta: Optional[Sequence[Mapping[str, Any]]] = None,
+    drift_m: Optional[float] = None,
+    drift_rad: Optional[float] = None,
+    max_drift_m: Optional[float] = None,
+    semantic_wall_err_m: Optional[float] = None,
+    range_scan: Optional[Mapping[str, Any]] = None,
+    visual_obs: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     return _envelope(
         "tick",
@@ -78,9 +85,16 @@ def make_tick(
             "min_clearance": None if min_clearance is None else float(min_clearance),
             "collisions": int(collisions),
             "trajectory_delta": list(trajectory_delta),
-            "est_pos": {} if est_pos is None else {k: [float(v[0]), float(v[1])] for k, v in est_pos.items()},
             "frontier_candidates": [] if frontier_candidates is None else [list(c) for c in frontier_candidates],
             "planned_path": [] if planned_path is None else list(planned_path),
+            "odom_pose": None if odom_pose is None else [float(odom_pose[0]), float(odom_pose[1]), float(odom_pose[2])],
+            "odom_trajectory_delta": [] if odom_trajectory_delta is None else list(odom_trajectory_delta),
+            "drift_m": None if drift_m is None else float(drift_m),
+            "drift_rad": None if drift_rad is None else float(drift_rad),
+            "max_drift_m": None if max_drift_m is None else float(max_drift_m),
+            "semantic_wall_err_m": None if semantic_wall_err_m is None else float(semantic_wall_err_m),
+            "range_scan": None if range_scan is None else dict(range_scan),
+            "visual_obs": None if visual_obs is None else dict(visual_obs),
         },
     )
 
@@ -91,6 +105,7 @@ def make_graph_update(
     node_meta: Mapping[int, Mapping[str, Any]],
     edge_crossings: Mapping[str, Sequence[Mapping[str, Any]]],
     gt_comparison: Optional[Mapping[str, Any]] = None,
+    empirical_walls: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     return _envelope(
         "graph_update",
@@ -100,6 +115,7 @@ def make_graph_update(
             "node_meta": {str(k): dict(v) for k, v in node_meta.items()},
             "edge_crossings": {str(k): list(v) for k, v in edge_crossings.items()},
             "gt_comparison": None if gt_comparison is None else dict(gt_comparison),
+            "empirical_walls": {} if empirical_walls is None else dict(empirical_walls),
         },
     )
 

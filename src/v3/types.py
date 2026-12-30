@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal, NamedTuple, Optional
+from typing import Any, Callable, Literal, NamedTuple, Optional, Sequence
 
 NodeID = int
 
@@ -316,3 +316,150 @@ class ExplorationReport:
     invariance_violations: int
     order_type_gaps_remaining: int = 0
     estimated_landmarks: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RangeScan:
+    """2D planar rangefinder scan in ROS REP-103 body frame (mirrors sensor_msgs/LaserScan)."""
+
+    angle_min: float
+    angle_increment: float
+    range_min: float
+    range_max: float
+    ranges: tuple[float, ...]
+    angles: tuple[float, ...]
+    hit_mask: tuple[bool, ...]
+
+    @classmethod
+    def from_laser_scan(
+        cls,
+        angle_min: float,
+        angle_increment: float,
+        range_min: float,
+        range_max: float,
+        ranges: Sequence[float],
+    ) -> "RangeScan":
+        """Build a RangeScan directly from ROS sensor_msgs/LaserScan fields."""
+        a0 = float(angle_min)
+        da = float(angle_increment)
+        r_min = float(range_min)
+        r_max = float(range_max)
+        rng_t = tuple(float(r) for r in ranges)
+        ang_t = tuple(wrap_angle(a0 + i * da) for i in range(len(rng_t)))
+        hit_t = tuple(math.isfinite(r) and (r_min <= r <= r_max) for r in rng_t)
+        return cls(
+            angle_min=a0,
+            angle_increment=da,
+            range_min=r_min,
+            range_max=r_max,
+            ranges=rng_t,
+            angles=ang_t,
+            hit_mask=hit_t,
+        )
+
+    def body_hit_points(self, max_dist: Optional[float] = None) -> list[tuple[float, float]]:
+        """Return valid hit points (x_b, y_b) in the robot body frame (base_link)."""
+        lim = self.range_max if max_dist is None else min(self.range_max, float(max_dist))
+        pts: list[tuple[float, float]] = []
+        for r, a, hit in zip(self.ranges, self.angles, self.hit_mask):
+            if hit and r <= lim:
+                pts.append((r * math.cos(a), r * math.sin(a)))
+        return pts
+
+    def min_hit_range(self) -> float:
+        """Return minimum finite hit distance in meters (math.inf if no hit)."""
+        best = math.inf
+        for r, hit in zip(self.ranges, self.hit_mask):
+            if hit and r < best:
+                best = r
+        return best
+
+
+@dataclass(frozen=True)
+class LandmarkEstimate:
+    """Local landmark estimate (mean, 2x2 covariance) expressed in the odom frame."""
+
+    obj_id: str
+    mean: tuple[float, float]
+    cov: tuple[tuple[float, float], tuple[float, float]]
+    initialized: bool
+    n_updates: int
+
+
+@dataclass(frozen=True)
+class ImageDetection:
+    """Instantaneous egocentric camera-frame detection for one currently visible object."""
+
+    obj_id: str
+    bearing: float
+    u_x: float
+    depth: float
+    margin_left: float
+    margin_right: float
+    margin_near: float
+    margin_far: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "obj_id": self.obj_id,
+            "bearing": round(float(self.bearing), 4),
+            "u_x": round(float(self.u_x), 4),
+            "depth": round(float(self.depth), 4),
+            "margin_left": round(float(self.margin_left), 4),
+            "margin_right": round(float(self.margin_right), 4),
+            "margin_near": round(float(self.margin_near), 4),
+            "margin_far": round(float(self.margin_far), 4),
+        }
+
+
+@dataclass(frozen=True)
+class VisualObservation:
+    """Instantaneous Layer-1 camera observation strictly over currently visible objects."""
+
+    detections: tuple[ImageDetection, ...]
+    alpha: float
+    r_min: float
+    r_max: float
+    seq: int = 0
+
+    def by_id(self) -> dict[str, ImageDetection]:
+        return {d.obj_id: d for d in self.detections}
+
+    def get(self, oid: str) -> Optional[ImageDetection]:
+        for d in self.detections:
+            if d.obj_id == oid:
+                return d
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alpha": round(float(self.alpha), 4),
+            "r_min": round(float(self.r_min), 4),
+            "r_max": round(float(self.r_max), 4),
+            "seq": int(self.seq),
+            "detections": [d.to_dict() for d in self.detections],
+        }
+
+
+@dataclass(frozen=True)
+class EdgeVisualSignature:
+    """Directed egocentric visual transition signature stored on edge (u -> v).
+
+    Contains ONLY relative camera-frame (bearing, depth) anchors of objects visible in u
+    and the unit body-frame crossing command (vx, vy, omega). Zero world/odom coordinates.
+    """
+
+    anchors: dict[str, tuple[float, float]]
+    exit_motion: tuple[float, float, float]
+    kind: str
+    sign: int = 0
+    count: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "anchors": {k: [round(float(v[0]), 4), round(float(v[1]), 4)] for k, v in sorted(self.anchors.items())},
+            "exit_motion": [round(float(x), 4) for x in self.exit_motion],
+            "kind": self.kind,
+            "sign": int(self.sign),
+            "count": int(self.count),
+        }

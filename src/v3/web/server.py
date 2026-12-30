@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from v3.web.batch import BatchRunnerManager
 from v3.web.sandbox import SandboxSession
 from v3.web.session import SimulationSessionManager
 
@@ -30,10 +31,12 @@ def create_app(
     )
     sandbox = SandboxSession()
     _replay_runs_dir = Path(runs_dir) if runs_dir is not None else None
+    batch = BatchRunnerManager(runs_dir=_replay_runs_dir)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
         yield
+        batch.close()
         sandbox.close()
         session.close()
 
@@ -68,6 +71,7 @@ def create_app(
     session.set_broadcaster(_broadcast_from_thread)
     app.state.session = session
     app.state.sandbox = sandbox
+    app.state.batch = batch
     app.state.ws_clients = ws_clients
 
     if _STATIC_DIR.exists():
@@ -159,9 +163,9 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/walls_overlay")
-    async def api_walls_overlay(use_estimated: bool = Query(default=False)):
+    async def api_walls_overlay():
         try:
-            return session.get_walls_overlay(use_estimated=use_estimated)
+            return session.get_walls_overlay()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -170,6 +174,188 @@ def create_app(
         from v3.config import load_v3_config
 
         return load_v3_config().ui_payload()
+
+    # ------------------------------------------------------------------ Live staging save / discard
+
+    @app.post("/api/live/save")
+    async def api_live_save(body: dict[str, Any]):
+        suffix = str((body or {}).get("suffix", ""))
+        try:
+            return session.save_staged_run(suffix)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/live/discard")
+    async def api_live_discard():
+        return session.discard_staged_run()
+
+    # ------------------------------------------------------------------ Replay delete
+
+    @app.delete("/api/replay/run/{run_id}")
+    async def api_replay_delete_run(run_id: str):
+        from v3.replay import ReplayStore
+
+        try:
+            return ReplayStore(runs_dir=_replay_runs_dir).delete_run(run_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/replay/suite/{suite_id}")
+    async def api_replay_delete_suite(suite_id: str, delete_runs: bool = Query(default=True)):
+        from v3.replay import ReplayStore
+
+        try:
+            return ReplayStore(runs_dir=_replay_runs_dir).delete_suite(suite_id, delete_runs=delete_runs)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------ Analytics
+
+    @app.get("/api/analytics/live")
+    async def api_analytics_live():
+        try:
+            return session.get_live_analytics()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/analytics/run/{run_id}")
+    async def api_analytics_run(run_id: str):
+        from v3.analytics import analyze_single_run
+        from v3.replay import ReplayStore
+
+        store = ReplayStore(runs_dir=_replay_runs_dir)
+        try:
+            manifest = store.load_manifest(run_id)
+            events = store.load_run_events(run_id, subtask_id="explore")
+            return analyze_single_run(manifest, events=events)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/analytics/suite/{suite_id}")
+    async def api_analytics_suite(suite_id: str):
+        from v3.analytics import aggregate_suite_analytics, analyze_single_run
+        from v3.replay import ReplayStore
+
+        if suite_id == "__active_batch__":
+            return batch.get_batch_analytics()
+
+        store = ReplayStore(runs_dir=_replay_runs_dir)
+        try:
+            suite = store.load_suite(suite_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        run_analytics = []
+        for entry in suite.get("runs", ()):
+            rid = entry.get("run_id")
+            if not rid:
+                continue
+            try:
+                m = store.load_manifest(str(rid))
+                evs = store.load_run_events(str(rid), subtask_id="explore")
+                run_analytics.append(analyze_single_run(m, events=evs))
+            except Exception:
+                continue
+        return aggregate_suite_analytics(run_analytics, suite_meta=suite)
+
+    @app.get("/api/analytics/versions")
+    async def api_analytics_versions(
+        backend: Optional[str] = Query(default=None),
+        n_objects: Optional[int] = Query(default=None),
+        explorer: Optional[str] = Query(default=None),
+        odom_profile: Optional[str] = Query(default=None),
+        noise_profile: Optional[str] = Query(default=None),
+        include_live: bool = Query(default=True),
+    ):
+        from v3.analytics import compare_versions_across_store
+        from v3.replay import ReplayStore
+
+        store = ReplayStore(runs_dir=_replay_runs_dir)
+        extras = []
+        if include_live:
+            try:
+                st = session.get_status()
+                if st.get("has_unsaved_staging") or st.get("status") in ("running", "paused"):
+                    extras.append(session.get_live_analytics())
+            except Exception:
+                pass
+        return compare_versions_across_store(
+            store,
+            backend=backend or None,
+            n_objects=n_objects,
+            extra_runs=extras or None,
+            explorer=explorer or None,
+            odom_profile=odom_profile or None,
+            noise_profile=noise_profile or None,
+        )
+
+    @app.post("/api/analytics/compare")
+    async def api_analytics_compare(body: dict[str, Any]):
+        from v3.analytics import analyze_single_run, compare_selected_runs
+        from v3.replay import ReplayStore
+
+        run_ids = [str(x) for x in ((body or {}).get("run_ids") or ()) if str(x).strip()]
+        if not run_ids:
+            raise HTTPException(status_code=400, detail="Specificare almeno un run_id.")
+        store = ReplayStore(runs_dir=_replay_runs_dir)
+        items = []
+        for rid in run_ids:
+            if rid == "__live__":
+                try:
+                    items.append(session.get_live_analytics())
+                except Exception:
+                    continue
+                continue
+            try:
+                m = store.load_manifest(rid)
+                evs = store.load_run_events(rid, subtask_id="explore")
+                items.append(analyze_single_run(m, events=evs))
+            except FileNotFoundError:
+                continue
+        if not items:
+            raise HTTPException(status_code=404, detail="Nessuna run valida trovata per il confronto.")
+        return compare_selected_runs(items)
+
+    # ------------------------------------------------------------------ Batch Runner
+
+    @app.get("/api/batch/presets")
+    async def api_batch_presets():
+        return batch.get_presets()
+
+    @app.post("/api/batch/start")
+    async def api_batch_start(body: dict[str, Any]):
+        try:
+            return batch.start(body or {})
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/batch/status")
+    async def api_batch_status():
+        return batch.get_status()
+
+    @app.post("/api/batch/stop")
+    async def api_batch_stop():
+        return batch.stop()
+
+    @app.post("/api/batch/save")
+    async def api_batch_save(body: dict[str, Any]):
+        suffix = str((body or {}).get("suffix", ""))
+        try:
+            return batch.save_batch(suffix)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/batch/discard")
+    async def api_batch_discard():
+        return batch.discard_batch()
 
     # ------------------------------------------------------------------ Replay (headless runs by subtask)
 
@@ -333,8 +519,9 @@ def create_app(
         try:
             manifest = ReplayStore(runs_dir=_replay_runs_dir).load_manifest(run_id)
             env = reconstruct_env_for_replay(manifest)
+            objects = dict(env.get_object_positions())
             return compute_all_walls_overlay(
-                dict(env.get_object_positions()),
+                objects,
                 env.get_sensor_config(),
                 env.get_room_bounds(),
                 env.get_pose(),
@@ -355,6 +542,36 @@ def create_app(
             layout=str(b.get("layout", "default")),
             seed=int(b.get("seed", 0)),
         )
+
+    @app.post("/api/sandbox/load_replay")
+    async def api_sandbox_load_replay(body: dict[str, Any]):
+        run_id = str((body or {}).get("run_id", "")).strip()
+        if not run_id:
+            raise HTTPException(status_code=400, detail="Parametro 'run_id' obbligatorio.")
+        try:
+            return sandbox.load_from_replay(run_id, runs_dir=_replay_runs_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/sandbox/load_live")
+    async def api_sandbox_load_live():
+        try:
+            exported = session.export_for_sandbox()
+            return sandbox.load_from_live_snapshot(exported)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/sandbox/wall_source")
+    async def api_sandbox_wall_source(body: dict[str, Any]):
+        b = body or {}
+        try:
+            return sandbox.set_wall_source(
+                compare_gt=bool(b["compare_gt"]) if "compare_gt" in b and b["compare_gt"] is not None else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/sandbox/move")
     async def api_sandbox_move(body: dict[str, Any]):

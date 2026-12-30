@@ -7,18 +7,23 @@ import threading
 from collections import deque
 from typing import Any, Mapping, Optional
 
+from v3.adapters.sim2d_env import Sim2DEnv
 from v3.config import load_v3_config
 from v3.controllers import CLFCBFCellController, FaceTargetedFunnel
 from v3.exact_gt import build_exact_arrangement_plan
 from v3.graph import StateGraph
 from v3.planner import DijkstraPlanner
+from v3.replay import ReplayStore, rebuild_graph_from_dict, reconstruct_env_for_replay
 from v3.runtime import (
     RunSpec,
     build_env,
     build_gt_for_env,
+    deserialize_obstacles,
     get_shared_gt_cache,
     make_point_occlusion_fn,
+    serialize_edge,
     serialize_graph,
+    serialize_node,
     serialize_view_key,
     serialize_world,
 )
@@ -27,14 +32,17 @@ from v3.sensors.oracle import OracleQualitativeSensor
 from v3.types import (
     IN_FRONT_OF,
     LEFT_OF,
+    ConeSensorConfig,
     NodeID,
     Pose2D,
     Relation,
+    RoomBounds,
     VelocityCmd,
     View,
     Wall,
     wrap_angle,
 )
+from v3.analytics import fit_empirical_walls
 from v3.walls import deduce_walls
 from v3.web.geometry_inspector import (
     compute_all_walls_overlay,
@@ -46,7 +54,7 @@ from v3.web.geometry_inspector import (
 
 
 class SandboxSession:
-    """Interactive clean-room lab operating on the precomputed complete GT StateGraph."""
+    """Interactive clean-room lab supporting exact GT scenarios and loaded Replay/Live runs."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -62,10 +70,17 @@ class SandboxSession:
         self._cell_model: Optional[SE2CellModel] = None
         self._sq_box = False
 
+        self._source_mode: str = "procedural"  # "procedural" | "replay" | "live_transfer"
+        self._source_label: str = ""
+        self._source_run_id: Optional[str] = None
+        self._gt_graph: Optional[StateGraph] = None
+        self._compare_gt: bool = False
+        self._empirical_walls: dict[str, Any] = {}
+
         self._graph: StateGraph = StateGraph()
         self._view_to_node: dict[View, NodeID] = {}
         self._current_view: View = View(frozenset(), frozenset())
-        self._current_node: NodeID = NodeID(0)
+        self._current_node: Optional[NodeID] = NodeID(0)
         self._gt_method: str = "exact"
 
         self._node_meta: dict[int, dict[str, Any]] = {}
@@ -74,18 +89,30 @@ class SandboxSession:
         self._move_events: list[dict[str, Any]] = []
         self._step_counter = 0
         self._last_collided = False
-        self._partition_cache: dict[tuple[float, bool], dict[str, Any]] = {}
-        self._last_sent_theta_key: Optional[float] = None
+        self._partition_cache: dict[tuple[float, bool, bool], dict[str, Any]] = {}
+        self._last_sent_theta_key: Optional[tuple[float, bool]] = None
+
+    def _active_object_positions(self) -> dict[str, tuple[float, float]]:
+        if self._env is None:
+            raise RuntimeError("Sandbox is not initialized.")
+        return dict(self._env.get_object_positions())
+
+    def _active_geometry(self) -> Any:
+        if self._env is None:
+            raise RuntimeError("Sandbox is not initialized.")
+        return self._env
 
     def _edge_key(self, u: int, v: int) -> str:
         lo, hi = (u, v) if u < v else (v, u)
         return f"{lo}-{hi}"
 
-    def _resolve_node(self, view: View) -> NodeID:
+    def _resolve_node(self, view: View) -> Optional[NodeID]:
         nid = self._view_to_node.get(view)
         if nid is not None:
             return nid
-        # Rare boundary/grid mismatch fallback: keep graph consistent without crashing
+        if self._source_mode != "procedural":
+            # In replay/live_transfer mode, keep robot's reconstructed graph unmodified!
+            return None
         nid = self._graph.add_node(view)
         self._view_to_node[view] = nid
         return nid
@@ -254,10 +281,222 @@ class SandboxSession:
         new_node = self._resolve_node(new_view)
         self._current_view = new_view
         self._current_node = new_node
-        if new_node == old_node:
+        if new_node is None or old_node is None or new_node == old_node:
             return None
         eff_kind = kind if kind is not None else self._infer_motion_kind(old_pose, new_pose)
         return self._record_transition(old_node, old_view, old_pose, new_node, new_view, new_pose, eff_kind)
+
+    def _compute_gt_graph_for_env(self, env: Any, start_pose: Pose2D, sq_box: bool) -> tuple[StateGraph, str]:
+        sc = env.get_sensor_config()
+        objects = dict(env.get_object_positions())
+        obstacles = tuple(env.get_obstacles())
+        bounds_obj = env.get_room_bounds()
+        gt_bounds = (
+            None
+            if bounds_obj is None
+            else (bounds_obj.min_x, bounds_obj.max_x, bounds_obj.min_y, bounds_obj.max_y)
+        )
+        robot_r = float(env.robot_radius)
+        if not self._occlusion_3d:
+            plan = build_exact_arrangement_plan(
+                objects=objects,
+                sensor_config=sc,
+                start_pose=start_pose,
+                bounds=gt_bounds,
+                obstacles=obstacles,
+                robot_radius=robot_r,
+                square_box_clearance=sq_box,
+            )
+            return plan.gt.graph, "exact"
+        spec = RunSpec(
+            backend=self._backend,
+            n_objects=len(objects),
+            layout=self._layout,
+            seed=self._seed,
+            kinematics="holonomic",
+            occlusion_3d=True,
+        )
+        gt, _ghost = build_gt_for_env(
+            env, start_pose, spec, square_box_clearance=sq_box, gt_cache=get_shared_gt_cache()
+        )
+        return gt.graph, gt.method
+
+    def _build_gt_diff(self) -> Optional[dict[str, Any]]:
+        if self._gt_graph is None:
+            return None
+        gt_g = self._gt_graph
+        found_views = set(self._view_to_node.keys())
+        gt_id_by_view = {gt_g.view_of(nid): int(nid) for nid in gt_g.node_ids()}
+        missing_nodes = []
+        for nid in gt_g.node_ids():
+            vw = gt_g.view_of(nid)
+            if vw not in found_views:
+                missing_nodes.append(serialize_node(gt_g, nid))
+        found_edge_keys: set[frozenset[View]] = set()
+        for u, v, _info in self._graph.iter_edges():
+            found_edge_keys.add(frozenset((self._graph.view_of(u), self._graph.view_of(v))))
+        missing_edges = []
+        for u, v, _info in gt_g.iter_edges():
+            vu, vv = gt_g.view_of(u), gt_g.view_of(v)
+            if frozenset((vu, vv)) not in found_edge_keys:
+                ed = serialize_edge(gt_g, u, v)
+                ed["u_view_key"] = serialize_view_key(vu)
+                ed["v_view_key"] = serialize_view_key(vv)
+                ed["u_in_recon"] = vu in self._view_to_node
+                ed["v_in_recon"] = vv in self._view_to_node
+                missing_edges.append(ed)
+        _ = gt_id_by_view
+        return {
+            "gt_nodes_count": int(gt_g.num_nodes),
+            "found_nodes_count": int(self._graph.num_nodes),
+            "gt_edges_count": int(gt_g.num_edges),
+            "found_edges_count": int(self._graph.num_edges),
+            "missing_nodes_count": len(missing_nodes),
+            "missing_edges_count": len(missing_edges),
+            "missing_gt_nodes": missing_nodes,
+            "missing_gt_edges": missing_edges,
+        }
+
+    def load_from_replay(
+        self,
+        run_id: str,
+        runs_dir: Optional[Any] = None,
+    ) -> dict[str, Any]:
+        """Load a saved Replay run into Tab 2 using the robot's reconstructed graph & EKF estimates."""
+        store = ReplayStore(runs_dir=runs_dir)
+        manifest = store.load_manifest(run_id)
+        with self._lock:
+            self.close()
+            spec_d = manifest.get("spec") or {}
+            world_d = manifest.get("world") or {}
+            self._source_mode = "replay"
+            self._source_run_id = str(manifest.get("run_id", run_id))
+            self._source_label = str(manifest.get("label", self._source_run_id))
+            self._backend = str(spec_d.get("backend", "2d"))
+            self._n_objects = int(spec_d.get("n_objects", len(world_d.get("objects", {}))))
+            self._scenario = f"{self._n_objects}obj"
+            self._layout = str(spec_d.get("layout", "default"))
+            self._seed = int(spec_d.get("seed", 0))
+            self._occlusion_3d = bool(spec_d.get("occlusion_3d", False) and self._backend == "panda3d")
+            self._sq_box = self._backend == "panda3d"
+
+            env = reconstruct_env_for_replay(manifest)
+            sc = env.get_sensor_config()
+            sensor = OracleQualitativeSensor(env, occlusion_3d=False)
+            self._env = env
+            self._sensor = sensor
+            self._cell_model = SE2CellModel(sc)
+            self._start_pose = env.get_pose()
+
+            fg = manifest.get("final_graph") or (
+                manifest["subtasks"][0]["initial_checkpoint"]["graph"]
+                if manifest.get("subtasks")
+                else {"nodes": [], "edges": []}
+            )
+            self._graph = rebuild_graph_from_dict(fg)
+            self._view_to_node = {self._graph.view_of(nid): nid for nid in self._graph.node_ids()}
+
+            # Compute exact GT graph for optional `compare_gt` overlay
+            self._gt_graph, self._gt_method = self._compute_gt_graph_for_env(env, self._start_pose, self._sq_box)
+            self._compare_gt = False
+
+            # Restore empirical semantic wall crossings if present (zero centroids)
+            self._node_meta = {int(k): dict(v) for k, v in (manifest.get("final_node_meta") or {}).items()}
+            self._edge_crossings = {str(k): list(v) for k, v in (manifest.get("final_edge_crossings") or {}).items()}
+            sc_e = env.get_sensor_config()
+            self._empirical_walls = manifest.get("final_empirical_walls") or fit_empirical_walls(
+                self._edge_crossings,
+                env.get_object_positions(),
+                {"r_min": sc_e.r_min, "r_max": sc_e.r_max, "alpha": sc_e.alpha},
+            )
+            self._recent_events.clear()
+            self._move_events = []
+            self._step_counter = 0
+            self._last_collided = False
+            self._partition_cache.clear()
+            self._last_sent_theta_key = None
+
+            # Place robot at a sensible witness pose (final subtask start or node 0)
+            p_set = None
+            if manifest.get("subtasks"):
+                p_last = (manifest["subtasks"][-1].get("initial_checkpoint") or {}).get("pose")
+                if p_last and len(p_last) >= 3:
+                    p_set = Pose2D(float(p_last[0]), float(p_last[1]), float(p_last[2]))
+            if p_set is not None:
+                env.set_pose(p_set)
+            self._current_view = sensor.observe(env)
+            self._current_node = self._resolve_node(self._current_view)
+            return self._build_state_payload([])
+
+    def load_from_live_snapshot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Load a live snapshot exported by SimulationSessionManager into Tab 2."""
+        with self._lock:
+            self.close()
+            spec_d = payload.get("spec") or {}
+            world_d = payload.get("world") or {}
+            self._source_mode = str(payload.get("source_mode", "live_transfer"))
+            self._source_run_id = payload.get("source_run_id")
+            self._source_label = str(payload.get("source_label", "Live"))
+            self._backend = str(spec_d.get("backend", "2d"))
+            objects = {str(k): (float(v[0]), float(v[1])) for k, v in (world_d.get("objects") or {}).items()}
+            self._n_objects = int(spec_d.get("n_objects", len(objects)))
+            self._scenario = f"{self._n_objects}obj"
+            self._layout = str(spec_d.get("layout", "default"))
+            self._seed = int(spec_d.get("seed", 0))
+            self._occlusion_3d = bool(spec_d.get("occlusion_3d", False) and self._backend == "panda3d")
+            self._sq_box = self._backend == "panda3d"
+
+            sc_d = world_d["sensor_config"]
+            sc = ConeSensorConfig(r_min=float(sc_d["r_min"]), r_max=float(sc_d["r_max"]), alpha=float(sc_d["alpha"]))
+            obs = deserialize_obstacles(world_d.get("obstacles", ()))
+            rb_d = world_d.get("room_bounds")
+            rb = (
+                None
+                if rb_d is None
+                else RoomBounds(
+                    min_x=float(rb_d["min_x"]),
+                    max_x=float(rb_d["max_x"]),
+                    min_y=float(rb_d["min_y"]),
+                    max_y=float(rb_d["max_y"]),
+                )
+            )
+            p_arr = payload.get("pose") or [0.0, 0.0, 0.0]
+            start_p = Pose2D(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
+            kin = "diff_drive" if str(spec_d.get("kinematics", "holonomic")) == "diff_drive" else "holonomic"
+            env = Sim2DEnv(world=objects, sensor_config=sc, start_pose=start_p, kinematics=kin, obstacles=obs, room_bounds=rb)
+            sensor = OracleQualitativeSensor(env, occlusion_3d=False)
+
+            self._env = env
+            self._sensor = sensor
+            self._cell_model = SE2CellModel(sc)
+            self._start_pose = start_p
+            self._graph = rebuild_graph_from_dict(payload.get("graph") or {"nodes": [], "edges": []})
+            self._view_to_node = {self._graph.view_of(nid): nid for nid in self._graph.node_ids()}
+            self._gt_graph, self._gt_method = self._compute_gt_graph_for_env(env, start_p, self._sq_box)
+            self._compare_gt = False
+
+            self._node_meta = {int(k): dict(v) for k, v in (payload.get("node_meta") or {}).items()}
+            self._edge_crossings = {str(k): list(v) for k, v in (payload.get("edge_crossings") or {}).items()}
+            self._empirical_walls = dict(payload.get("empirical_walls") or {})
+            self._recent_events.clear()
+            self._move_events = []
+            self._step_counter = 0
+            self._last_collided = False
+            self._partition_cache.clear()
+            self._last_sent_theta_key = None
+
+            self._current_view = sensor.observe(env)
+            self._current_node = self._resolve_node(self._current_view)
+            return self._build_state_payload([])
+
+    def set_wall_source(self, compare_gt: Optional[bool] = None) -> dict[str, Any]:
+        with self._lock:
+            self.ensure_initialized()
+            if compare_gt is not None:
+                self._compare_gt = bool(compare_gt)
+            state = self._build_state_payload([])
+            state["walls_overlay"] = self.get_walls_overlay()
+            return state
 
     def init(
         self,
@@ -308,6 +547,12 @@ class SandboxSession:
             self._last_collided = False
             self._partition_cache.clear()
             self._last_sent_theta_key = None
+            self._source_mode = "procedural"
+            self._source_label = ""
+            self._source_run_id = None
+            self._gt_graph = None
+            self._compare_gt = False
+            self._empirical_walls = {}
 
             objects = dict(env.get_object_positions())
             obstacles = tuple(env.get_obstacles())
@@ -441,7 +686,7 @@ class SandboxSession:
     def _compute_wall_proximities(self, pose: Pose2D) -> list[dict[str, Any]]:
         if not (self._env is not None and self._cell_model is not None):
             raise RuntimeError("Sandbox is not initialized.")
-        objects = dict(self._env.get_object_positions())
+        objects = self._active_object_positions()
         cm = self._cell_model
         view = self._current_view
         items: list[dict[str, Any]] = []
@@ -657,13 +902,13 @@ class SandboxSession:
         if not (self._env is not None):
             raise RuntimeError("Sandbox is not initialized.")
         th_key = round(float(theta_deg), 1)
-        ckey = (th_key, self._occlusion_3d)
+        ckey = (th_key, self._occlusion_3d, False)
         cached = self._partition_cache.get(ckey)
         if cached is not None:
             return cached
         sc = self._env.get_sensor_config()
         bounds = self._env.get_room_bounds()
-        objects = dict(self._env.get_object_positions())
+        objects = self._active_object_positions()
         obstacles = tuple(self._env.get_obstacles())
         occ_fn = make_point_occlusion_fn(self._env, self._occlusion_3d)
         part = compute_theta_slice_partition(
@@ -692,7 +937,8 @@ class SandboxSession:
         pose = self._env.get_pose()
         th_deg = math.degrees(pose.theta)
         th_key = round(th_deg, 1)
-        objects = dict(self._env.get_object_positions())
+        part_key = (th_key, False)
+        objects = self._active_object_positions()
         obstacles = tuple(self._env.get_obstacles())
         occ_fn = make_point_occlusion_fn(self._env, self._occlusion_3d)
         wcfg = load_v3_config().web
@@ -712,16 +958,24 @@ class SandboxSession:
             square_box_clearance=self._sq_box,
             occlusion_fn=occ_fn,
         )
-        part_unchanged = bool(delta and self._last_sent_theta_key is not None and self._last_sent_theta_key == th_key)
+        part_unchanged = bool(delta and self._last_sent_theta_key is not None and self._last_sent_theta_key == part_key)
         if part_unchanged:
             theta_partition = None
         else:
             theta_partition = self._get_theta_partition(th_deg)
-            self._last_sent_theta_key = th_key
+            self._last_sent_theta_key = part_key
         fibre_s1 = self._compute_fibre_s1(pose, n_bins=72)
         fibre_sectors, fibre_node_ids = self._compute_fibre_sectors(pose)
 
+        cur_nid = int(self._current_node) if self._current_node is not None else -1
+        cur_letter = self._graph.node_letter(self._current_node) if self._current_node is not None else "?"
         payload: dict[str, Any] = {
+            "source_mode": self._source_mode,
+            "source_label": self._source_label,
+            "source_run_id": self._source_run_id,
+            "compare_gt": bool(self._compare_gt),
+            "empirical_walls": dict(self._empirical_walls),
+            "gt_diff": self._build_gt_diff(),
             "backend": self._backend,
             "scenario": self._scenario,
             "n_objects": self._n_objects,
@@ -731,8 +985,9 @@ class SandboxSession:
             "gt_method": self._gt_method,
             "world": serialize_world(self._env),
             "pose": [round(pose.x, 4), round(pose.y, 4), round(pose.theta, 4)],
-            "current_node": int(self._current_node),
-            "current_letter": self._graph.node_letter(self._current_node),
+            "current_node": cur_nid,
+            "current_letter": cur_letter,
+            "unmapped_view": self._current_node is None,
             "current_view": {
                 "visible": sorted(self._current_view.visible),
                 "relations": sorted([r.kind, r.a, r.b] for r in self._current_view.relations),
@@ -772,7 +1027,7 @@ class SandboxSession:
             occ_fn = make_point_occlusion_fn(self._env, self._occlusion_3d)
             res = compute_node_area(
                 view=self._graph.view_of(nid),
-                object_positions=dict(self._env.get_object_positions()),
+                object_positions=self._active_object_positions(),
                 sensor_config=self._env.get_sensor_config(),
                 obstacles=tuple(self._env.get_obstacles()),
                 room_bounds=self._env.get_room_bounds(),
@@ -806,7 +1061,7 @@ class SandboxSession:
                 zu=zu,
                 zv=zv,
                 edge_info=info,
-                object_positions=dict(self._env.get_object_positions()),
+                object_positions=self._active_object_positions(),
                 sensor_config=self._env.get_sensor_config(),
                 room_bounds=self._env.get_room_bounds(),
                 crossings=list(self._edge_crossings.get(self._edge_key(int(un), int(vn)), ())),
@@ -849,11 +1104,12 @@ class SandboxSession:
             pose = self._env.get_pose()
             th_deg = float(theta_deg) if theta_deg is not None else math.degrees(pose.theta)
             un = NodeID(int(src_node)) if src_node is not None else self._current_node
-            if un not in self._graph.node_ids():
+            if un is None or un not in self._graph.node_ids():
                 raise ValueError(f"Nodo sorgente sandbox {src_node} invalido.")
             zu = self._graph.view_of(un)
             occ_fn = make_point_occlusion_fn(self._env, self._occlusion_3d)
-            objects = dict(self._env.get_object_positions())
+            objects = self._active_object_positions()
+            active_geo = self._active_geometry()
             sc = self._env.get_sensor_config()
             obstacles = tuple(self._env.get_obstacles())
             bounds = self._env.get_room_bounds()
@@ -877,7 +1133,7 @@ class SandboxSession:
 
             if dst_node is None:
                 res = compute_gradient_field(
-                    geometry=self._env,
+                    geometry=active_geo,
                     src_view=zu,
                     dst_view=None,
                     edge_walls=(),
@@ -920,7 +1176,7 @@ class SandboxSession:
 
             use_stage = stage if stage in ("centre", "open_gate") else "open_gate"
             res = compute_gradient_field(
-                geometry=self._env,
+                geometry=active_geo,
                 src_view=zu,
                 dst_view=zv,
                 edge_walls=edge_walls,
@@ -1003,7 +1259,7 @@ class SandboxSession:
                 raise ValueError(f"Transizione sandbox ({src_node} -> {dst_node}) non valida.")
 
             edges_to_run: list[tuple[NodeID, NodeID, str]] = []
-            if self._current_node != un:
+            if self._current_node is not None and self._current_node != un:
                 prefix = self._shortest_path(self._current_node, un)
                 for i in range(len(prefix) - 1):
                     edges_to_run.append((prefix[i], prefix[i + 1], "to_src"))
@@ -1045,8 +1301,8 @@ class SandboxSession:
                     frames.append(
                         {
                             "pose": [round(new_p.x, 4), round(new_p.y, 4), round(new_p.theta, 4)],
-                            "node": int(self._current_node),
-                            "letter": self._graph.node_letter(self._current_node),
+                            "node": int(self._current_node) if self._current_node is not None else -1,
+                            "letter": self._graph.node_letter(self._current_node) if self._current_node is not None else "?",
                             "phase": phase_lbl,
                             "potential": round(float(ctrl.last_potential), 4),
                             "collided": col,
@@ -1109,7 +1365,7 @@ class SandboxSession:
             if not (self._env is not None):
                 raise RuntimeError("Sandbox is not initialized.")
             return compute_all_walls_overlay(
-                dict(self._env.get_object_positions()),
+                self._active_object_positions(),
                 self._env.get_sensor_config(),
                 self._env.get_room_bounds(),
                 self._env.get_pose(),

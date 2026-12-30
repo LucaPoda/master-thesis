@@ -1,0 +1,394 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+
+% Unified academic palette matching report & figures
+\definecolor{NavyBlue}{HTML}{1B365D}
+\definecolor{TealAccent}{HTML}{007A87}
+\definecolor{CrimsonAlert}{HTML}{C8102E}
+\definecolor{EmeraldSafe}{HTML}{16803C}
+\definecolor{AmberHyp}{HTML}{D97706}
+\definecolor{SlateText}{HTML}{475569}
+\definecolor{LightBg}{HTML}{F1F5F9}
+
+\usetheme{Boadilla}
+\usecolortheme[named=NavyBlue]{structure}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{blocks}[rounded][shadow=false]
+\setbeamercolor{block title}{bg=NavyBlue,fg=white}
+\setbeamercolor{block body}{bg=LightBg,fg=black}
+\setbeamercolor{block title alerted}{bg=CrimsonAlert,fg=white}
+\setbeamercolor{block body alerted}{bg=CrimsonAlert!7,fg=black}
+\setbeamercolor{block title example}{bg=EmeraldSafe,fg=white}
+\setbeamercolor{block body example}{bg=EmeraldSafe!7,fg=black}
+\setbeamerfont{frametitle}{series=\bfseries,size=\large}
+\setbeamertemplate{footline}[frame number]
+
+\graphicspath{{../figures/}{figures/}}
+
+% Shorthand macros
+\newcommand{\SE}{\mathrm{SE}(2)}
+\newcommand{\Sim}{\mathrm{Sim}^{+}(2)}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\cH}{\mathcal{H}}
+\newcommand{\cC}{\mathcal{C}}
+\newcommand{\cA}{\mathcal{A}}
+\newcommand{\cV}{\mathcal{V}}
+\newcommand{\cS}{\mathcal{S}}
+\newcommand{\Ent}{\mathbb{H}}
+\newcommand{\IG}{\mathrm{IG}}
+\newcommand{\EIG}{\mathrm{EIG}}
+\newcommand{\Cost}{\mathrm{Cost}}
+
+\title[QSR Active Exploration for Semantic States]{QSR-Guided Inference and Active Information-Seeking\\Exploration for \emph{Semantic States}}
+\subtitle{Theoretical Foundations, Algorithm Design, and Validation Protocol (Advisor Meeting)}
+\author{Master's Thesis Research Update}
+\institute{IDRA Lab -- DISI, University of Trento\\Advisor: Prof.\ Luigi Palopoli}
+\date{December 2026}
+
+\begin{document}
+
+% ------------------------------------------------------------------ Slide 1
+\begin{frame}[plain]
+  \titlepage
+  \vspace{-1.2em}
+  \begin{center}
+    \small\textcolor{SlateText}{Pre-implementation theoretical design \textbar{} Zero persistent centroids in runtime control}
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 2
+\begin{frame}{1. Motivation: The Physical-Time Exploration Wall}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.58\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig06_exploration_bottleneck}
+    \end{column}
+    \begin{column}{0.39\textwidth}
+      \vspace{0.5em}
+      \begin{block}{Key Diagnosis (\texttt{v3.0/v3.1})}
+        \begin{itemize}\setlength{\itemsep}{0.45em}
+          \item CPU graph search takes $\mu\mathrm{s}$.
+          \item \textbf{Physical robot time} is the real bottleneck: $16$--$24\,\mathrm{min}$ for $3$ objects; $>1\,\mathrm{h}$ for $6$.
+          \item Real lab budget: \textbf{$1$--$5\,\mathrm{min}$} per run.
+        \end{itemize}
+      \end{block}
+      \vspace{0.4em}
+      \begin{alertblock}{Goal of This Study}
+        Stop visiting every cell blindly: infer missing states via QSR and probe only real ambiguities.
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 3
+\begin{frame}{2. The \emph{Semantic States} Model: Base + Fiber in $\SE$}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.66\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig01_sensor_cone_and_relations}
+    \end{column}
+    \begin{column}{0.31\textwidth}
+      \vspace{0.4em}
+      \begin{itemize}\setlength{\itemsep}{0.5em}
+        \item Pose $x = (q, \theta) \in \R^2 \times S^1$.
+        \item Observation $z = (\cV, \pi, \kappa)$:
+          \begin{itemize}
+            \item $\sigma_{ab}$: \texttt{left\_of} (line $p_a p_b$)
+            \item $\tau_{ab}$: \texttt{in\_front\_of} (bisector)
+          \end{itemize}
+        \item \textbf{R1:} Rotation changes $\cV$, never $(\sigma, \tau)$.
+        \item \textbf{R2 / R3:} Crossing $h^L$ / $h^F$ flips one relation.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 4
+\begin{frame}{3. Twisted $\SE$ Slices and the $S^1$ Visibility Fiber}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.56\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig02_se2_slice_and_twist}
+    \end{column}
+    \begin{column}{0.41\textwidth}
+      \centering
+      \includegraphics[width=0.92\linewidth]{fig03_fiber_s1_wheel}
+    \end{column}
+  \end{columns}
+  \vspace{0.25em}
+  \begin{center}
+    \small\textcolor{NavyBlue}{\textbf{Sweep Lifting:}} A $360^\circ$ rotation merges partial \textbf{R1} views into a single base signature $\tilde{\omega}_r$ at $q_r$.
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 5
+\begin{frame}{4. Analytical Walls, Smooth Barriers, and Funnel Control}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.41\textwidth}
+      \centering
+      \includegraphics[width=0.96\linewidth]{fig04_softmin_cell_barrier}
+    \end{column}
+    \begin{column}{0.56\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig05_gradient_funnel}
+    \end{column}
+  \end{columns}
+  \vspace{0.25em}
+  \begin{center}
+    \small\textcolor{EmeraldSafe}{\textbf{Key enabler for lazy nav:}} \texttt{EgocentricImageController} crosses $u \xrightarrow{w} v$ using \emph{only the current image} (no prior visit to $v$ needed).
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 6
+\begin{frame}{5. Why Exhaustive Frontier Mapping Breaks: Slivers \& Nyquist}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \includegraphics[width=0.84\linewidth]{fig07_nyquist_sliver_cells}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \begin{block}{Spatial Nyquist Threshold}
+        \[
+          r_{\mathrm{in}} \gtrsim \max(\Delta_{\mathrm{wall}}, v\tau) \approx 0.25\text{--}0.35\,\mathrm{m}
+        \]
+        $\Delta_L \approx 0.03$--$0.08\,\mathrm{m}$ vs.\ $\Delta_F \approx 0.20$--$0.35\,\mathrm{m}$.
+      \end{block}
+      \vspace{0.4em}
+      \begin{itemize}\setlength{\itemsep}{0.4em}
+        \item Rigid \texttt{Top-K} throws away \emph{presence awareness}.
+        \item \textbf{Stratified salience:} keep \emph{all} objects in $\cV(x)$ (Tier~0); \texttt{left\_of} on salient (Tier~1); \texttt{in\_front\_of} only on primary nearby pairs (Tier~2).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 7
+\begin{frame}{6. Geometry of \texttt{left\_of} ($\cA_L$) and \texttt{in\_front\_of} ($\cA_F$)}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=0.96\linewidth]{fig08_left_of_n3_chirotope}
+      \vspace{0.15em}
+      {\small\textbf{Chirotope / Order Type:} $\sigma_{ab}(q) \equiv \chi(p_a,p_b,q)$}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=0.96\linewidth]{fig09_in_front_of_n3_bisectors}
+      \vspace{0.15em}
+      {\small\textbf{Order-$k$ Voronoi / Permutahedron:} concurrent at $O$}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 8
+\begin{frame}{7. The 2D Funnel: Polynomial Compression vs.\ $(n!)^2$}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.58\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig14_combinatorial_growth_curves}
+    \end{column}
+    \begin{column}{0.39\textwidth}
+      \centering
+      \includegraphics[width=0.96\linewidth]{fig13_n5_overlay_complexity}
+    \end{column}
+  \end{columns}
+  \vspace{0.2em}
+  \begin{center}
+    \small Base cells: $F_{LF}(n) = \tfrac{1}{2}n^4 + O(n^3)$ \textbar{} With cone fiber: $|\cS_{\SE}| = O(n^5)$ \textbar{} \textbf{$>99.92\%$ impossible at $n=6$!}
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 9
+\begin{frame}{8. Hypothesis $H_{\mathrm{QSR}}$ and Two-Level Architecture}
+  \begin{block}{Central Thesis Hypothesis ($H_{\mathrm{QSR}}$)}
+    Use Euclidean rigidity after a short \textbf{Fast Tour} to (\textbf{$H_1$}) prune impossible states with zero false negatives, (\textbf{$H_2$}) aim active probes only at real ambiguities, and (\textbf{$H_3$}) verify inferred states lazily during navigation.
+  \end{block}
+  \vspace{0.5em}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{exampleblock}{Level 1: Pure QSR ($\Sim$-invariant)}
+        \begin{itemize}\setlength{\itemsep}{0.25em}
+          \item Signs $(\sigma, \tau)$, \texttt{V1--V5}, cone angle $2\alpha$.
+          \item \textbf{Zero false negatives} on free $\R^2$.
+          \item Maintains Version Space $\cH_t$.
+        \end{itemize}
+      \end{exampleblock}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{alertblock}{Level 2: Physical Room Constraints}
+        \begin{itemize}\setlength{\itemsep}{0.25em}
+          \item $d_{\min}$ (blocks shrinking trick), $r_{\min}, r_{\max}$, Nyquist $r_{\mathrm{in}}$.
+          \item Room walls / obstacles (\texttt{blocked}$(w)$).
+          \item \textbf{Never} corrupts Level-1 $\cH_t$.
+        \end{itemize}
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+  \vspace{0.45em}
+  \begin{center}
+    \small\textbf{5-Class Taxonomy:} \texttt{CONF} \textbar{} \texttt{CERT} ($\forall h \in \cH_t$) \textbar{} \texttt{HYP} ($\exists h_1, h_2$) \textbar{} \texttt{IMP} (pruned) \textbar{} \texttt{BLK} (Level~2)
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 10
+\begin{frame}{9. Cross-Constraints $\sigma \leftrightarrow \tau$: Proved Triple Theorems}
+  \centering
+  \includegraphics[width=0.74\textwidth]{fig15_cross_constraints_theorems}
+  \vspace{0.1em}
+  \begin{itemize}\setlength{\itemsep}{0.12em}\small
+    \item \textbf{Theorem 2.1 (Vertex Barrier):} $M$ centered inside $\triangle qXY$ can \emph{never} be farthest $\implies$ single-frame orientation ID!
+    \item \textbf{Theorem 2.2 (Side Obtuse Rule):} In side sector $XY$, $M$ can be closest $\iff \angle XMY > 90^\circ$.
+    \item \textbf{Theorem 2.3 (Pasch Law):} Bounded middle-depth pocket $(X,M,Y)$ exists $\iff \|X-M\| < \|X-Y\|$.
+  \end{itemize}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 11
+\begin{frame}{10. Worked $n=3$ Example: Half-Arc Infers Unvisited Half}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.58\textwidth}
+      \centering
+      \includegraphics[width=0.75\linewidth]{fig12_overlay_n3_worked}
+    \end{column}
+    \begin{column}{0.39\textwidth}
+      \begin{block}{After Half-Arc $z_1 \to z_8$ Only}
+        \begin{itemize}\setlength{\itemsep}{0.4em}
+          \item $|\cH_t|$: $24 \to 12 \to 8 \to \mathbf{6}$ (acute proved!).
+          \item \textbf{Confirmed:} $8$ outer cells.
+          \item \textbf{Inferred 100\%:} ALL $4$ cells of side $AC$ and vertex $A$ ($28/31$ total!).
+          \item \textbf{Impossible:} $18 / 36$ pairs eliminated.
+          \item \textbf{Hypothetical:} only $3$ bounded amber pockets remain ($2$ probes close to $|\cH|=1$).
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 12
+\begin{frame}{11. The Structural Jump to $n = 4$}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig10_n4_order_types}
+      \vspace{0.15em}
+      {\small\textbf{1. Order-type bifurcation:} $14$ vs.\ $12$ outer $\pi$}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig11_n4_delaunay_flip}
+      \vspace{0.15em}
+      {\small\textbf{2. Delaunay flip:} 4-point ambiguity in $\cA_F(4)$}
+    \end{column}
+  \end{columns}
+  \vspace{0.25em}
+  \begin{center}
+    \small \textbf{3. Disjoint-pair crossings} ($3+3+36=42$) $\implies$ exact enumeration stops at $n=3$; move to QCN + SMC for $n \ge 4$.
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 13
+\begin{frame}{12. Active Probing ($U(e)$) and Exact Entropy Collapse}
+  \begin{center}
+    $\displaystyle U(e) = w_{\mathrm{L2}}(e) \cdot \frac{\IG(\cH_t;\, Z_e)}{\Cost(u_{\mathrm{cur}} \to e)}$
+    \qquad\small (Adaptive submodularity $\implies$ greedy $\approx$ optimal up to $O(\ln|\cH_0|)$)
+  \end{center}
+  \vspace{0.2em}
+  \centering
+  \includegraphics[width=0.90\textwidth]{fig16_hypothesis_collapse_n3}
+  \vspace{0.1em}
+  \small Conservation check from Step~3 ($z_8$): $1.000 + 0.918 + \tfrac{2}{3}(1.000) = \mathbf{2.585\,\mathrm{bits}} \equiv \log_2 6$.
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 14
+\begin{frame}{13. Scaling ($n \ge 4$) and Noisy VLM/YOLOE: QCN + SMC + BALD}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig17_bald_vs_raw_entropy}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Two-Engine Inference ($n=4$--$8$)}
+        \begin{itemize}\setlength{\itemsep}{0.3em}\small
+          \item \textbf{Engine A:} QCN \texttt{V1--V5} in $O(n^4)$ ($<5\,\mathrm{ms}$).
+          \item \textbf{Engine B:} SMC committee ($M \approx 200$--$1000$) in shape space $\cC_n = \R^{2n-4}$ (abstract, metric-free).
+        \end{itemize}
+      \end{block}
+      \vspace{0.3em}
+      \begin{exampleblock}{Asymmetric Bayes + BALD}
+        \small $\epsilon_L \approx 0.01$--$0.03 \ll \epsilon_F \approx 0.08$--$0.20$.\\
+        $\EIG_{\mathrm{BALD}} = \Ent(Z_e) - \mathbb{E}[\Ent(Z_e \mid H)]$ ignores noisy bisectors and targets true disagreement.
+      \end{exampleblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 15
+\begin{frame}{14. Real-World Limits and Future \texttt{v3.2} Temporal-Stereo}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.50\textwidth}
+      \begin{alertblock}{6 Real-World Limitations}
+        \begin{enumerate}\setlength{\itemsep}{0.28em}\small
+          \item \textbf{Correlated VLM errors} (overconfidence) $\to$ update only on consolidated events.
+          \item \textbf{Particle deprivation} ($n \ge 5$) $\to$ $N_{\mathrm{eff}}$ resampling + MCMC jitter.
+          \item \textbf{Absent cell vs.\ controller miss} $\to$ asymmetric likelihood.
+          \item \textbf{$\epsilon_L, \epsilon_F$ calibration} sensitivity.
+          \item \textbf{Greedy myopia} $\to$ mini-TSP on top probes.
+          \item \textbf{Perceptual aliasing} (\textbf{E3} broken) $\to$ \texttt{NodeID}/\texttt{View} split.
+        \end{enumerate}
+      \end{alertblock}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \begin{exampleblock}{Perception Upgrade (\texttt{v3.2}): Motion Parallax}
+        \begin{itemize}\setlength{\itemsep}{0.4em}\small
+          \item Two frames separated by $20$--$40\,\mathrm{cm}$ local odometry baseline ($0.5$--$1.5\,\mathrm{s}$).
+          \item Bearing shift $\Delta\varphi_i \propto \Delta s\sin\psi_i / \rho_i$ ranks depth $\tau_{ab}$ cleanly.
+          \item \textbf{Zero persistent centroids:} ephemeral $\hat{\rho}_i$ discarded immediately after emitting $\tau_{ab}$.
+          \item Cuts $\epsilon_F$ and correlated monocular VLM bias at the source!
+        \end{itemize}
+      \end{exampleblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 16
+\begin{frame}{15. Phase-4 Closed-Loop Algorithm Architecture}
+  \centering
+  \includegraphics[width=0.92\textwidth,height=0.74\textheight,keepaspectratio]{fig18_phase4_architecture}
+  \vspace{0.25em}
+  \begin{center}
+    \small Compatible with \texttt{src/v3/} hexagonal ports: \texttt{QSRInferenceEngine} annotates \texttt{StateGraph}; controller uses current image only.
+  \end{center}
+\end{frame}
+
+% ------------------------------------------------------------------ Slide 17
+\begin{frame}{16. Validation Protocol \& Advisor Discussion Points}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.51\textwidth}
+      \begin{block}{Two-Stage Validation Plan}
+        \begin{itemize}\setlength{\itemsep}{0.32em}\small
+          \item \textbf{Stage 1 (Exact, $n=3$--$6$):} target $0\%$ \emph{False-Impossible Rate}, step/time speedup, lazy \texttt{Nav Success \%}.
+          \item \textbf{Stage 2 (Noisy YOLOE/VLM, $n=3$--$5$):} asymmetric $\epsilon_L \ll \epsilon_F$, correlated bias, optional motion parallax.
+          \item \textbf{Ablations:} \texttt{A0} Frontier $\to$ \texttt{A1} Tour+Lazy $\to$ \texttt{A2} +IG/Cost $\to$ \texttt{A3} Full (BALD + Nyquist + salience).
+          \item \textbf{Breakdown curve:} minimal navigable backbone vs.\ $r_{\mathrm{in}} \ge \lambda$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \begin{exampleblock}{3 Decisions to Align with Prof.\ Palopoli}
+        \begin{enumerate}\setlength{\itemsep}{0.42em}\small
+          \item \textbf{Scope:} $2$--$3$ objects on real robot (lab-feasible) and $4$--$6$ in simulation?
+          \item \textbf{Priority:} balance between stratified salience / backbone vs.\ active QSR inference?
+          \item \textbf{Primary metric:} emphasize reliable navigability \& lab time over $100\%$ micro-cell \texttt{Edge F1}?
+        \end{enumerate}
+      \end{exampleblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\end{document}

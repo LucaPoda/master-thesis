@@ -1,0 +1,30 @@
+\section{Conceptual Map of Research Strands and Verified Bibliography}
+\label{sec:strands}
+
+To keep the main narrative readable while preserving full scientific traceability, this section organizes all $48$ verified peer-reviewed and seminal references included in \texttt{references.bib} into six thematic research strands. Every reference has been checked for exact authors, title, venue, year, page range, and DOI/ISBN.
+
+\begin{description}[leftmargin=1.8em,style=nextline]
+  \item[Strand 1 -- Combinatorial Geometry, Order Types, and Oriented Matroids:]
+    Foundations for the \texttt{left\_of} line arrangement $\cA_L(P)$, chirotopes, Grassmann--Pl\"{u}cker axioms, enumeration of small order types, stretchability bounds ($n \le 8$ versus Ringel's $n=9$ counterexample), Mn\"{e}v's universality theorem ($\exists\R$-completeness), and face-counting formulas for hyperplane arrangements:
+    \citet{goodman1980combinatorial,goodman1983multidimensional,goodman1993allowable,bjorner1999oriented,aichholzer2002enumerating,knuth1992axioms,ringel1956teilungen,mnev1988universality,edelsbrunner1987algorithms,zaslavsky1975facing}.
+
+  \item[Strand 2 -- Voronoi Diagrams, Permutahedra, and Multidimensional Unfolding:]
+    Foundations for the \texttt{in\_front\_of} bisector arrangement $\cA_F(P)$, paraboloid lifting, order-$k$ Voronoi overlays, sections of the braid arrangement, permutahedron adjacency, and exact Stirling-number region bounds:
+    \citet{shamos1975closest,lee1982knearest,aurenhammer1991voronoi,bennett1960multidimensional,good1977stirling}.
+
+  \item[Strand 3 -- Qualitative Spatial Reasoning (QSR) and Aspect Graphs:]
+    Landmark-based qualitative navigation, panoramic views, topological and directional calculi (RCC-8, Double-Cross, Dipole, $\mathcal{OPRA}_m$, relative point position), and the computer-vision theory of aspect graphs underlying the $\SE$ semantic-state complex:
+    \citet{levitt1990qualitative,schlieder1993representing,schlieder1995reasoning,randell1992spatial,freksa1992using,moratz2000dipole,moratz2006opra,clementini1997qualitative,moratz2008relative,cohn2008qsr,koenderink1979internal,bowyer1990aspect}.
+
+  \item[Strand 4 -- Constraint Networks, Version Spaces, and Satisfiability:]
+    Path/arc-consistency propagation for pruning impossible combinations, qualitative constraint network (QCN) solvers, Version Space formalization of hypothesis consistency, and nonlinear real-arithmetic SMT solving (noting scalability limits beyond $n \approx 5$):
+    \citet{mackworth1977consistency,renz2007qsr,mitchell1982generalization,demoura2008z3}.
+
+  \item[Strand 5 -- Active Learning, Experimental Design, SMC, and Active SLAM:]
+    Expected Shannon information gain, Bayesian experimental design, Query-by-Committee, generalized binary search, adaptive submodularity guarantees, BALD epistemic-versus-aleatoric decomposition, Sequential Monte Carlo particle filtering, belief-space POMDPs, and information-theoretic robotic exploration / Active SLAM:
+    \citet{lindley1956measure,chaloner1995bayesian,seung1992query,nowak2011geometry,golovin2011adaptive,houlsby2011bald,settles2012active,doucet2001smc,kaelbling1998planning,bourgault2002information,stachniss2005information,thrun2005probabilistic,placed2023active}.
+
+  \item[Strand 6 -- Graph Planning, Minimal Backbones, and Multi-View Perception:]
+    Shortest-path planning on the semantic state graph, connected dominating sets as the conceptual template for minimal navigable backbones, hierarchical qualitative navigation, and epipolar geometry supporting future \texttt{v3.2} temporal-stereo / motion-parallax depth estimation:
+    \citet{dijkstra1959note,guha1998connected,kuipers2000spatial,hartley2004multiple}.
+\end{description}

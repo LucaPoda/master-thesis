@@ -19,6 +19,7 @@ class SensorCfg:
     r_max: float = 4.2
     alpha_deg: float = 45.0
     occlusion_3d_default: bool = False
+    max_visible_objects: Optional[int] = None
     robot_radius: float = 0.30
     dt: float = 0.05
     kinematics_default: str = "holonomic"
@@ -46,7 +47,11 @@ class ControllerCfg:
 @dataclass(frozen=True)
 class ScenariosCfg:
     extra_wall_margin: float = 0.50
+    wall_margin_frac: float = 0.65
+    ensure_visible_360: bool = True
     start_margin: float = 0.80
+    min_cell_area_m2: float = 0.15
+    min_cell_volume_m2rad: float = 0.05
     default_procedural: Mapping[str, Any] = field(default_factory=dict)
     panda3d_maps: Mapping[str, str] = field(default_factory=dict)
     presets: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -96,6 +101,132 @@ class ReportCfg:
 
 
 @dataclass(frozen=True)
+class OdomProfileCfg:
+    name: str = "zero"
+    lin_std_per_sqrt_m: float = 0.0
+    ang_std_per_sqrt_rad: float = 0.0
+    ang_from_trans_std: float = 0.0
+    lin_bias_scale: float = 0.0
+    ang_bias_scale: float = 0.0
+
+    @property
+    def is_zero(self) -> bool:
+        return (
+            self.lin_std_per_sqrt_m == 0.0
+            and self.ang_std_per_sqrt_rad == 0.0
+            and self.ang_from_trans_std == 0.0
+            and self.lin_bias_scale == 0.0
+            and self.ang_bias_scale == 0.0
+        )
+
+
+@dataclass(frozen=True)
+class RangeSensorCfg:
+    num_beams: int = 72
+    max_range: float = 2.5
+    min_range: float = 0.05
+    noise_std: float = 0.0
+    cbf_activation_margin: float = 0.85
+    sector_deg: float = 15.0
+
+
+@dataclass(frozen=True)
+class OdometryCfg:
+    default_profile: str = "zero"
+    profiles: Mapping[str, OdomProfileCfg] = field(default_factory=dict)
+    range_sensor: RangeSensorCfg = field(default_factory=RangeSensorCfg)
+
+    def get_profile(self, name: Optional[str] = None) -> OdomProfileCfg:
+        key = str(name or self.default_profile)
+        if key in self.profiles:
+            return self.profiles[key]
+        if key == "zero":
+            return OdomProfileCfg(name="zero")
+        raise KeyError(f"Unknown odometry profile: {key!r}")
+
+
+@dataclass(frozen=True)
+class NoiseProfileCfg:
+    name: str = "none"
+    fov_margin_m: float = 0.0
+    fov_margin_rad: float = 0.0
+    p_miss_base: float = 0.0
+    p_miss_edge: float = 0.0
+    p_fp_object: float = 0.0
+    left_flip_band_m: float = 0.0
+    p_left_flip_max: float = 0.0
+    front_flip_band_m: float = 0.0
+    p_front_flip_max: float = 0.0
+    p_rel_drop: float = 0.0
+    latency_steps: int = 0
+    obs_period_steps: int = 1
+    bearing_noise_std_rad: float = 0.0
+    depth_rel_noise_std: float = 0.0
+    depth_scale_bias_std: float = 0.0
+
+    @property
+    def is_exact(self) -> bool:
+        return (
+            self.p_miss_base == 0.0
+            and self.p_miss_edge == 0.0
+            and self.p_fp_object == 0.0
+            and self.p_left_flip_max == 0.0
+            and self.p_front_flip_max == 0.0
+            and self.p_rel_drop == 0.0
+            and self.latency_steps == 0
+            and self.obs_period_steps <= 1
+            and self.bearing_noise_std_rad == 0.0
+            and self.depth_rel_noise_std == 0.0
+            and self.depth_scale_bias_std == 0.0
+        )
+
+
+@dataclass(frozen=True)
+class HMMResolverCfg:
+    p_obj_miss: float = 0.08
+    p_obj_fp: float = 0.03
+    p_rel_flip: float = 0.12
+    stay_prob: float = 0.72
+    neighbor_prob: float = 0.23
+    reloc_prob: float = 0.02
+    new_node_prior: float = 0.03
+    new_node_confirm_steps: int = 3
+    min_edge_evidence_keep: int = 1
+    switch_threshold: float = 0.55
+    new_node_belief_threshold: float = 0.50
+    tempering_penalty_rate: float = 0.35
+    tempering_min_kappa: float = 0.15
+    unexplored_lc_share: float = 0.25
+
+
+@dataclass(frozen=True)
+class FilteringCfg:
+    confirm_frames: int = 2
+    coast_frames: int = 4
+    egomotion_decay_rot: int = 1
+    rel_window: int = 5
+    rel_confirm_ratio: float = 0.60
+    r1_r3_motion_gating: bool = True
+    hmm: HMMResolverCfg = field(default_factory=HMMResolverCfg)
+
+
+@dataclass(frozen=True)
+class PerceptionNoiseCfg:
+    default_noise_profile: str = "none"
+    default_filter_mode: str = "none"
+    profiles: Mapping[str, NoiseProfileCfg] = field(default_factory=dict)
+    filtering: FilteringCfg = field(default_factory=FilteringCfg)
+
+    def get_profile(self, name: Optional[str] = None) -> NoiseProfileCfg:
+        key = str(name or self.default_noise_profile)
+        if key in self.profiles:
+            return self.profiles[key]
+        if key == "none":
+            return NoiseProfileCfg(name="none")
+        raise KeyError(f"Unknown noise profile: {key!r}")
+
+
+@dataclass(frozen=True)
 class V3Config:
     root_dir: Path
     config_dir: Path
@@ -105,6 +236,8 @@ class V3Config:
     benchmarks: BenchmarksCfg
     web: WebCfg
     report: ReportCfg
+    odometry: OdometryCfg = field(default_factory=OdometryCfg)
+    perception: PerceptionNoiseCfg = field(default_factory=PerceptionNoiseCfg)
 
     def ui_payload(self) -> dict[str, Any]:
         """Serializable UI/theme configuration served by GET /api/ui_config."""
@@ -120,6 +253,21 @@ class V3Config:
             "explorers": list(self.benchmarks.explorers),
             "defaults": dict(self.benchmarks.defaults),
             "palette": dict(self.web.palette),
+            "odometry": {
+                "default_profile": self.odometry.default_profile,
+                "profiles": list(self.odometry.profiles.keys()),
+                "cbf_activation_margin": float(self.odometry.range_sensor.cbf_activation_margin),
+                "range_max": float(self.odometry.range_sensor.max_range),
+            },
+            "perception": {
+                "default_noise_profile": self.perception.default_noise_profile,
+                "default_filter_mode": self.perception.default_filter_mode,
+                "noise_profiles": list(self.perception.profiles.keys()) or ["none", "layer1_cv", "layer2_vlm"],
+                "filter_modes": ["none", "hysteresis", "full_hmm"],
+            },
+            "sensor": {
+                "max_visible_objects": self.sensor.max_visible_objects,
+            },
         }
 
 
@@ -136,11 +284,18 @@ def _build_config(config_dir: Path) -> V3Config:
     s_raw = _read_yaml(config_dir / "v3_sensor.yaml")
     s_sec = s_raw.get("sensor", {}) if isinstance(s_raw.get("sensor"), dict) else {}
     r_sec = s_raw.get("robot", {}) if isinstance(s_raw.get("robot"), dict) else {}
+    raw_kmax = s_sec.get("max_visible_objects", None)
+    kmax_val: Optional[int] = None
+    if raw_kmax is not None and str(raw_kmax).strip().lower() not in ("", "none", "null"):
+        ki = int(raw_kmax)
+        if ki > 0:
+            kmax_val = max(2, ki)
     sensor = SensorCfg(
         r_min=float(s_sec.get("r_min", 1.0)),
         r_max=float(s_sec.get("r_max", 4.2)),
         alpha_deg=float(s_sec.get("alpha_deg", 45.0)),
         occlusion_3d_default=bool(s_sec.get("occlusion_3d_default", False)),
+        max_visible_objects=kmax_val,
         robot_radius=float(r_sec.get("radius", 0.30)),
         dt=float(r_sec.get("dt", 0.05)),
         kinematics_default=str(r_sec.get("kinematics_default", "holonomic")),
@@ -170,9 +325,14 @@ def _build_config(config_dir: Path) -> V3Config:
     )
 
     sc_raw = _read_yaml(config_dir / "v3_scenarios.yaml")
+    gtf_sec = sc_raw.get("gt_filter", {}) if isinstance(sc_raw.get("gt_filter"), dict) else {}
     scenarios = ScenariosCfg(
         extra_wall_margin=float(sc_raw.get("extra_wall_margin", 0.50)),
+        wall_margin_frac=float(sc_raw.get("wall_margin_frac", 0.65)),
+        ensure_visible_360=bool(sc_raw.get("ensure_visible_360", True)),
         start_margin=float(sc_raw.get("start_margin", 0.80)),
+        min_cell_area_m2=float(gtf_sec.get("min_cell_area_m2", 0.15)),
+        min_cell_volume_m2rad=float(gtf_sec.get("min_cell_volume_m2rad", 0.05)),
         default_procedural=dict(sc_raw.get("default_procedural", {})),
         panda3d_maps=dict(sc_raw.get("panda3d_maps", {})),
         presets=dict(sc_raw.get("presets", {})),
@@ -217,6 +377,101 @@ def _build_config(config_dir: Path) -> V3Config:
         groups=dict(rep_raw.get("groups", {})),
     )
 
+    od_raw = _read_yaml(config_dir / "v3_odometry.yaml")
+    od_sec = od_raw.get("odometry", {}) if isinstance(od_raw.get("odometry"), dict) else {}
+    profs_raw = od_sec.get("profiles", {}) if isinstance(od_sec.get("profiles"), dict) else {}
+    profiles: dict[str, OdomProfileCfg] = {}
+    for pname, pdata in profs_raw.items():
+        if not isinstance(pdata, dict):
+            continue
+        profiles[str(pname)] = OdomProfileCfg(
+            name=str(pname),
+            lin_std_per_sqrt_m=float(pdata.get("lin_std_per_sqrt_m", 0.0)),
+            ang_std_per_sqrt_rad=float(pdata.get("ang_std_per_sqrt_rad", 0.0)),
+            ang_from_trans_std=float(pdata.get("ang_from_trans_std", 0.0)),
+            lin_bias_scale=float(pdata.get("lin_bias_scale", 0.0)),
+            ang_bias_scale=float(pdata.get("ang_bias_scale", 0.0)),
+        )
+    if "zero" not in profiles:
+        profiles["zero"] = OdomProfileCfg(name="zero")
+
+    rs_sec = od_raw.get("range_sensor", {}) if isinstance(od_raw.get("range_sensor"), dict) else {}
+    range_sensor = RangeSensorCfg(
+        num_beams=int(rs_sec.get("num_beams", 72)),
+        max_range=float(rs_sec.get("max_range", 2.5)),
+        min_range=float(rs_sec.get("min_range", 0.05)),
+        noise_std=float(rs_sec.get("noise_std", 0.0)),
+        cbf_activation_margin=float(rs_sec.get("cbf_activation_margin", 0.85)),
+        sector_deg=float(rs_sec.get("sector_deg", 15.0)),
+    )
+
+    odometry = OdometryCfg(
+        default_profile=str(od_sec.get("default_profile", "zero")),
+        profiles=profiles,
+        range_sensor=range_sensor,
+    )
+
+    ns_raw = _read_yaml(config_dir / "v3_noise.yaml")
+    ns_profs_raw = ns_raw.get("noise_profiles", {}) if isinstance(ns_raw.get("noise_profiles"), dict) else {}
+    ns_profiles: dict[str, NoiseProfileCfg] = {}
+    for pname, pdata in ns_profs_raw.items():
+        if not isinstance(pdata, dict):
+            continue
+        ns_profiles[str(pname)] = NoiseProfileCfg(
+            name=str(pname),
+            fov_margin_m=float(pdata.get("fov_margin_m", 0.0)),
+            fov_margin_rad=float(pdata.get("fov_margin_rad", 0.0)),
+            p_miss_base=float(pdata.get("p_miss_base", 0.0)),
+            p_miss_edge=float(pdata.get("p_miss_edge", 0.0)),
+            p_fp_object=float(pdata.get("p_fp_object", 0.0)),
+            left_flip_band_m=float(pdata.get("left_flip_band_m", 0.0)),
+            p_left_flip_max=float(pdata.get("p_left_flip_max", 0.0)),
+            front_flip_band_m=float(pdata.get("front_flip_band_m", 0.0)),
+            p_front_flip_max=float(pdata.get("p_front_flip_max", 0.0)),
+            p_rel_drop=float(pdata.get("p_rel_drop", 0.0)),
+            latency_steps=int(pdata.get("latency_steps", 0)),
+            obs_period_steps=max(1, int(pdata.get("obs_period_steps", 1))),
+            bearing_noise_std_rad=float(pdata.get("bearing_noise_std_rad", 0.0)),
+            depth_rel_noise_std=float(pdata.get("depth_rel_noise_std", 0.0)),
+            depth_scale_bias_std=float(pdata.get("depth_scale_bias_std", 0.0)),
+        )
+    if "none" not in ns_profiles:
+        ns_profiles["none"] = NoiseProfileCfg(name="none")
+
+    flt_sec = ns_raw.get("filtering", {}) if isinstance(ns_raw.get("filtering"), dict) else {}
+    hmm_sec = flt_sec.get("hmm", {}) if isinstance(flt_sec.get("hmm"), dict) else {}
+    hmm_cfg = HMMResolverCfg(
+        p_obj_miss=float(hmm_sec.get("p_obj_miss", 0.08)),
+        p_obj_fp=float(hmm_sec.get("p_obj_fp", 0.03)),
+        p_rel_flip=float(hmm_sec.get("p_rel_flip", 0.12)),
+        stay_prob=float(hmm_sec.get("stay_prob", 0.72)),
+        neighbor_prob=float(hmm_sec.get("neighbor_prob", 0.23)),
+        reloc_prob=float(hmm_sec.get("reloc_prob", 0.02)),
+        new_node_prior=float(hmm_sec.get("new_node_prior", 0.03)),
+        new_node_confirm_steps=max(1, int(hmm_sec.get("new_node_confirm_steps", 3))),
+        min_edge_evidence_keep=max(1, int(hmm_sec.get("min_edge_evidence_keep", 1))),
+        switch_threshold=float(hmm_sec.get("switch_threshold", 0.55)),
+        new_node_belief_threshold=float(hmm_sec.get("new_node_belief_threshold", 0.50)),
+        tempering_penalty_rate=float(hmm_sec.get("tempering_penalty_rate", 0.35)),
+        tempering_min_kappa=float(hmm_sec.get("tempering_min_kappa", 0.15)),
+        unexplored_lc_share=float(hmm_sec.get("unexplored_lc_share", 0.25)),
+    )
+    filtering_cfg = FilteringCfg(
+        confirm_frames=max(1, int(flt_sec.get("confirm_frames", 2))),
+        coast_frames=max(0, int(flt_sec.get("coast_frames", 4))),
+        egomotion_decay_rot=max(0, int(flt_sec.get("egomotion_decay_rot", 1))),
+        rel_window=max(1, int(flt_sec.get("rel_window", 5))),
+        rel_confirm_ratio=float(flt_sec.get("rel_confirm_ratio", 0.60)),
+        r1_r3_motion_gating=bool(flt_sec.get("r1_r3_motion_gating", True)),
+        hmm=hmm_cfg,
+    )
+    perception = PerceptionNoiseCfg(
+        default_noise_profile=str(ns_raw.get("default_noise_profile", "none")),
+        default_filter_mode=str(ns_raw.get("default_filter_mode", "none")),
+        profiles=ns_profiles,
+        filtering=filtering_cfg,
+    )
+
     return V3Config(
         root_dir=root_dir,
         config_dir=config_dir,
@@ -226,6 +481,8 @@ def _build_config(config_dir: Path) -> V3Config:
         benchmarks=benchmarks,
         web=web,
         report=report,
+        odometry=odometry,
+        perception=perception,
     )
 
 

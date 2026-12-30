@@ -19,9 +19,11 @@ from v3.types import (
     ObstacleBox,
     ObstacleCircle,
     Pose2D,
+    RangeScan,
     RoomBounds,
     VelocityCmd,
     View,
+    VisualObservation,
     Wall,
 )
 
@@ -64,6 +66,68 @@ class RobotEnv(Protocol):
 
     def close(self) -> None:
         """Release any simulator or hardware resources."""
+        ...
+
+
+@runtime_checkable
+class LocalPoseProvider(Protocol):
+    """Relative odometry pose port in the local `odom` frame (starts at (0, 0, 0)).
+
+    ROS 2 mapping: thin wrapper feeding nav_msgs/Odometry into ExternalOdometry.
+    """
+
+    def get_pose(self) -> Pose2D:
+        """Return current pose (x, y, theta) in the local `odom` frame."""
+        ...
+
+    def update(self, cmd: VelocityCmd, dt: float, collided: bool = False) -> Pose2D:
+        """Advance odometry using body-frame command and contact flag."""
+        ...
+
+    def reset(self, pose: Pose2D = Pose2D(0.0, 0.0, 0.0)) -> None:
+        """Reset local odometry origin."""
+        ...
+
+
+@runtime_checkable
+class LocalRangeSensor(Protocol):
+    """Body-frame 2D planar rangefinder port (mirrors sensor_msgs/LaserScan).
+
+    ROS 2 mapping: thin wrapper feeding /scan into ExternalRangeSensor.
+    """
+
+    @property
+    def max_range(self) -> float:
+        """Maximum effective range in meters."""
+        ...
+
+    def scan(self) -> RangeScan:
+        """Return current RangeScan expressed strictly in the robot body frame."""
+        ...
+
+
+@runtime_checkable
+class LocalGeometryProvider(Protocol):
+    """Geometry interface consumed by SE2CellModel and CellController.
+
+    OracleGeometryProvider is a structural subtype (used only in legacy v3.0 mode),
+    while EstimatedGeometryProvider implements this port in the local `odom` frame.
+    """
+
+    def get_object_positions(self) -> Mapping[str, tuple[float, float]]:
+        """Return mapping obj_id -> (x, y) in the controller's active frame."""
+        ...
+
+    def get_sensor_config(self) -> ConeSensorConfig:
+        """Return truncated-cone sensor parameters."""
+        ...
+
+    def get_obstacles(self) -> Sequence[Obstacle]:
+        """Return solid planar obstacles (empty when using LocalRangeSensor CBFs)."""
+        ...
+
+    def get_room_bounds(self) -> Optional[RoomBounds]:
+        """Return interior room bounds, or None if unavailable/unbounded."""
         ...
 
 
@@ -111,6 +175,17 @@ class QualitativeSensor(Protocol):
 
 
 @runtime_checkable
+class EgocentricVisualSensor(Protocol):
+    """Layer-1 camera-frame visual sensor producing instantaneous (bearing, relative depth)."""
+
+    last_visual: Optional[VisualObservation]
+
+    def observe_visual(self, env: RobotEnv) -> VisualObservation:
+        """Produce instantaneous VisualObservation strictly over currently visible objects."""
+        ...
+
+
+@runtime_checkable
 class StateResolver(Protocol):
     """Maps a qualitative View to a graph NodeID (decouples E3 from aliasing)."""
 
@@ -121,6 +196,7 @@ class StateResolver(Protocol):
         current_node: Optional[NodeID] = None,
         pose_hint: Optional[Pose2D] = None,
         motion_kind: str = "start",
+        obs_seq: Optional[int] = None,
     ) -> NodeID:
         """Return existing NodeID or create a new NodeID in graph for view."""
         ...
@@ -141,7 +217,7 @@ class CellController(Protocol):
         dst_view: View,
         edge_walls: Sequence[Wall],
         pose: Pose2D,
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
     ) -> None:
         """Prepare controller internal state for crossing src_view -> dst_view."""
         ...
@@ -152,7 +228,7 @@ class CellController(Protocol):
         src_view: View,
         dst_view: View,
         edge_walls: Sequence[Wall],
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
         dt: float,
     ) -> VelocityCmd:
         """Compute body-frame REP-103 velocity command toward the shared face F_uv."""

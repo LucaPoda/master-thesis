@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import math
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from v3.types import NodeID, Pose2D, View, Wall
+from v3.types import EdgeVisualSignature, NodeID, Pose2D, VelocityCmd, View, VisualObservation, Wall
 
 
 def _index_to_letters(index: int) -> str:
@@ -46,6 +47,17 @@ class EdgeInfo:
     moves: set[tuple[NodeID, NodeID, str, int]] = field(default_factory=set)
     traversals: int = 0
     failures: dict[tuple[NodeID, NodeID], int] = field(default_factory=dict)
+    obs_confidence: float = 1.0
+    signatures: dict[tuple[NodeID, NodeID], EdgeVisualSignature] = field(default_factory=dict)
+
+    def signature(self, u: NodeID, v: NodeID) -> Optional[EdgeVisualSignature]:
+        """Return directed egocentric visual signature for u -> v, if recorded."""
+        return self.signatures.get((u, v))
+
+    @property
+    def confidence(self) -> float:
+        """Monotonic edge evidence score in (0, 1] growing with traversal count."""
+        return round(1.0 - math.exp(-0.7 * max(1, int(self.traversals))), 4)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +65,7 @@ class EdgeInfo:
             "walls": sorted([w.kind, w.a, w.b] for w in self.walls),
             "category": self.category,
             "traversals": self.traversals,
+            "confidence": self.confidence,
         }
 
 
@@ -98,6 +111,28 @@ class StateGraph:
         self._notify()
         return nid
 
+    def remove_node(self, node_id: NodeID) -> bool:
+        """Remove a node and all incident edges from the graph (used for spur pruning)."""
+        if node_id not in self._node_views:
+            return False
+        view = self._node_views.pop(node_id)
+        bucket = self._view_to_nodes.get(view)
+        if bucket is not None:
+            try:
+                bucket.remove(node_id)
+            except ValueError:
+                pass
+            if not bucket:
+                self._view_to_nodes.pop(view, None)
+        self._letter_cache.pop(node_id, None)
+        nbrs = self._adj.pop(node_id, {})
+        for v in list(nbrs.keys()):
+            v_adj = self._adj.get(v)
+            if v_adj is not None:
+                v_adj.pop(node_id, None)
+        self._notify()
+        return True
+
     def view_of(self, node_id: NodeID) -> View:
         """O(1) lookup of View for a NodeID."""
         return self._node_views[node_id]
@@ -135,6 +170,7 @@ class StateGraph:
         kind: str,
         sign: int = 0,
         category: Optional[str] = None,
+        confidence: Optional[float] = None,
     ) -> bool:
         """Add or update undirected edge {u, v}. Returns True if newly created."""
         if u == v:
@@ -146,8 +182,12 @@ class StateGraph:
             info = EdgeInfo()
             self._adj[u][v] = info
             self._adj[v][u] = info
+            if confidence is not None:
+                info.obs_confidence = max(0.05, min(1.0, float(confidence)))
         else:
             info = existing
+            if confidence is not None:
+                info.obs_confidence = max(info.obs_confidence, max(0.05, min(1.0, float(confidence))))
         info.kinds.add(kind)
         info.walls.add(w)
         info.category = category if category is not None else _edge_category_from_walls(info.walls)
@@ -162,6 +202,96 @@ class StateGraph:
         if info is not None:
             info.failures[(u, v)] = info.failures.get((u, v), 0) + 1
 
+    def record_visual_signature(
+        self,
+        u: NodeID,
+        v: NodeID,
+        vis_obs: Optional[VisualObservation],
+        cmd: Optional[VelocityCmd],
+        kind: str,
+        sign: int = 0,
+        alpha_ema: float = 0.35,
+    ) -> None:
+        """Record/EMA-update directed egocentric visual signature for edge (u -> v)."""
+        info = self.edge(u, v)
+        if info is None or u == v:
+            return
+        u_vis = self._node_views[u].visible
+        anchors_new: dict[str, tuple[float, float]] = {}
+        if vis_obs is not None:
+            for d in vis_obs.detections:
+                if d.obj_id in u_vis:
+                    anchors_new[d.obj_id] = (float(d.bearing), float(d.depth))
+        if cmd is not None:
+            norm = math.sqrt(cmd.vx * cmd.vx + cmd.vy * cmd.vy + cmd.omega * cmd.omega)
+            if norm > 1e-6:
+                motion_new = (cmd.vx / norm, cmd.vy / norm, cmd.omega / norm)
+            else:
+                motion_new = (0.0, 0.0, float(sign) if kind == "rot" else 0.0)
+        else:
+            if kind == "rot":
+                motion_new = (0.0, 0.0, float(sign if sign != 0 else 1))
+            else:
+                motion_new = (float(sign if sign != 0 else 1), 0.0, 0.0)
+
+        prev = info.signatures.get((u, v))
+        if prev is None:
+            info.signatures[(u, v)] = EdgeVisualSignature(
+                anchors=anchors_new,
+                exit_motion=motion_new,
+                kind=kind,
+                sign=int(sign),
+                count=1,
+            )
+            return
+
+        w = max(0.05, min(1.0, float(alpha_ema)))
+        merged_anchors: dict[str, tuple[float, float]] = dict(prev.anchors)
+        for oid, (bn, rn) in anchors_new.items():
+            if oid in merged_anchors:
+                bp, rp = merged_anchors[oid]
+                # Circular EMA on bearing
+                db = math.atan2(math.sin(bn - bp), math.cos(bn - bp))
+                b_m = math.atan2(math.sin(bp + w * db), math.cos(bp + w * db))
+                r_m = (1.0 - w) * rp + w * rn
+                merged_anchors[oid] = (b_m, r_m)
+            else:
+                merged_anchors[oid] = (bn, rn)
+
+        mx = (1.0 - w) * prev.exit_motion[0] + w * motion_new[0]
+        my = (1.0 - w) * prev.exit_motion[1] + w * motion_new[1]
+        mw = (1.0 - w) * prev.exit_motion[2] + w * motion_new[2]
+        mnorm = math.sqrt(mx * mx + my * my + mw * mw)
+        merged_motion = (mx / mnorm, my / mnorm, mw / mnorm) if mnorm > 1e-6 else motion_new
+
+        info.signatures[(u, v)] = EdgeVisualSignature(
+            anchors=merged_anchors,
+            exit_motion=merged_motion,
+            kind=kind,
+            sign=int(sign if sign != 0 else prev.sign),
+            count=prev.count + 1,
+        )
+
+    def prune_spurious_edges(self, min_traversals: int = 2) -> int:
+        """Remove low-evidence edges without disconnecting a node's last remaining edge."""
+        thr = max(1, int(min_traversals))
+        if thr <= 1:
+            return 0
+        to_drop: list[tuple[NodeID, NodeID]] = []
+        for u, v, info in sorted(self.iter_edges(), key=lambda x: (x[2].traversals, x[0], x[1])):
+            if info.traversals < thr:
+                to_drop.append((u, v))
+        removed = 0
+        for u, v in to_drop:
+            if len(self._adj.get(u, {})) <= 1 or len(self._adj.get(v, {})) <= 1:
+                continue
+            self._adj[u].pop(v, None)
+            self._adj[v].pop(u, None)
+            removed += 1
+        if removed:
+            self._notify()
+        return removed
+
     def traversability_cost(
         self,
         u: NodeID,
@@ -169,12 +299,17 @@ class StateGraph:
         rot_cost: float = 1.0,
         trans_cost: float = 3.0,
         failure_weight: float = 2.0,
+        confidence_weight: float = 0.0,
     ) -> float:
         """Edge traversal cost used by DijkstraPlanner."""
         info = self._adj[u][v]
         base = rot_cost if "rot" in info.kinds else trans_cost
         fail_n = info.failures.get((u, v), 0)
-        return base + failure_weight * fail_n
+        extra_conf = 0.0
+        if confidence_weight > 0.0:
+            conf_eff = float(info.confidence) * float(info.obs_confidence)
+            extra_conf = float(confidence_weight) * (1.0 - conf_eff) + (0.75 if info.traversals <= 1 else 0.0)
+        return base + failure_weight * fail_n + extra_conf
 
     def node_letter(self, node_id: NodeID) -> str:
         """Return Palopoli-style symbol ('∅' or 'a', 'b', ...)."""
@@ -214,7 +349,9 @@ class ExactViewResolver:
         current_node: Optional[NodeID] = None,
         pose_hint: Optional[Pose2D] = None,
         motion_kind: str = "start",
+        obs_seq: Optional[int] = None,
     ) -> NodeID:
+        _ = obs_seq
         existing = graph.nodes_for_view(view)
         if existing:
             return existing[0]
@@ -253,7 +390,9 @@ class AliasingAwareResolver:
         current_node: Optional[NodeID] = None,
         pose_hint: Optional[Pose2D] = None,
         motion_kind: str = "start",
+        obs_seq: Optional[int] = None,
     ) -> NodeID:
+        _ = obs_seq
         candidates = graph.nodes_for_view(view)
         if candidates:
             if self.strict_adjacency and current_node is not None:

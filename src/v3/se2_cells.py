@@ -14,7 +14,7 @@ from typing import Callable, Mapping, Optional, Sequence
 import numpy as np
 from scipy.optimize import minimize
 
-from v3.ports import Obstacle, OracleGeometryProvider
+from v3.ports import LocalGeometryProvider, Obstacle
 from v3.types import (
     IN_FRONT_OF,
     LEFT_OF,
@@ -162,7 +162,7 @@ def room_bound_signed_distances(
 
 
 def obstacle_terms_from_geometry(
-    geometry: OracleGeometryProvider,
+    geometry: LocalGeometryProvider,
     clearance: float,
 ) -> list[SignedTerm]:
     """Build SignedTerms for ALL solid obstacles (including out-of-FOV) and room walls."""
@@ -204,7 +204,7 @@ def obstacle_terms_from_geometry(
 
 
 def min_obstacle_clearance(
-    geometry: OracleGeometryProvider,
+    geometry: LocalGeometryProvider,
     pose: Pose2D,
     robot_radius: float,
 ) -> float:
@@ -629,7 +629,7 @@ class SE2CellModel:
 
     def build_face_problem(
         self,
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
         src_view: View,
         dst_view: View,
         edge_walls: Sequence[Wall],
@@ -643,6 +643,19 @@ class SE2CellModel:
         objects = geometry.get_object_positions()
         bounds = geometry.get_room_bounds()
         obs_terms = tuple(obstacle_terms_from_geometry(geometry, robot_radius + safety_margin))
+        # When running with LocalRangeSensor (empty geometry obstacles), use nominal keep-out
+        # disks around estimated landmarks ONLY for placing face/pre/post targets.
+        target_obs_terms: tuple[SignedTerm, ...] = obs_terms
+        if not obs_terms and hasattr(geometry, "get_estimated_keepout_obstacles"):
+            est_obs = geometry.get_estimated_keepout_obstacles()
+            clr = robot_radius + safety_margin
+            target_obs_terms = tuple(
+                SignedTerm(
+                    label=f"est_obs:{o.name}",
+                    eval_fn=lambda p, ob=o, c=clr: obstacle_signed_distance(ob, p, c),
+                )
+                for o in est_obs
+            )
         cands = self._candidate_gates(objects, src_view, dst_view, edge_walls)
 
         if not cands:
@@ -745,12 +758,13 @@ class SE2CellModel:
             face_cbf.extend(v_guards)
             face_cbf.extend(obs_terms)
 
+            opt_face_cbf = face_cbf if obs_terms else (face_cbf + list(target_obs_terms))
             starts = self._generate_face_starts(objects, src_view, dst_view, gate_wall, case, pose)
             # First find optimal point directly on the face F_uv (gate_margin == 0)
             face_pose, _face_score = self._optimize_face_pose(
-                gate_term, face_cbf, starts, target_gate_margin=0.0, bounds_xy=bounds, ref_pose=pose
+                gate_term, opt_face_cbf, starts, target_gate_margin=0.0, bounds_xy=bounds, ref_pose=pose
             )
-            min_face_guard = min((t.eval_fn(face_pose)[0] for t in face_cbf), default=1.0)
+            min_face_guard = min((t.eval_fn(face_pose)[0] for t in opt_face_cbf), default=1.0)
             feasible_flag = 1.0 if min_face_guard > 0.01 else 0.0
 
             _gv, gg = gate_term.eval_fn(face_pose)

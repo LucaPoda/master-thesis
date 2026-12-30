@@ -1,0 +1,157 @@
+\section{Phase-4 Algorithm Design and Experimental Validation Protocol}
+\label{sec:phase4}
+
+This section translates the theory of Sections~\ref{sec:qsr_geometry}--\ref{sec:active} into an implementable, modular paper design compatible with the hexagonal \texttt{src/v3/} architecture, integrates stratified salience and minimal navigable backbones, and defines a falsifiable two-stage experimental validation protocol.
+
+\subsection{Architectural Integration (Zero Persistent Centroids)}
+\label{subsec:phase4_arch}
+
+\adaptbadge{}\,\thesisbadge{} Figure~\ref{fig:phase4_arch} depicts the closed-loop Phase-4 pipeline. Raw camera outputs from \texttt{QualitativeSensor} (\texttt{YOLOE}, VLM, or future \texttt{v3.2} temporal-stereo) pass through \texttt{SemanticTemporalFilter} and \texttt{IntraFrameQSRSanitizer} before reaching the new conceptual \texttt{QSRInferenceEngine}. Crucially, the engine's internal SMC shapes $P^{(m)} \in \cC_n$ are similarity-invariant abstractions that \emph{never} leave the inference boundary. The annotated \texttt{StateGraph} exposes only qualitative labels (\texttt{CONF}, \texttt{CERT}, \texttt{HYP}, \texttt{IMP}, \texttt{BLK}) to \texttt{ActiveQSRProbeExplorer} and \texttt{LazyOnDemandPlanner}, which issue symbolic wall-crossing commands directly to \texttt{EgocentricImageController} (or \texttt{CLFCBFCellController}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.99\textwidth]{fig18_phase4_architecture}
+  \caption{End-to-end Phase-4 closed-loop architecture connecting \emph{Fast Initial Tour}, \emph{Sweep Lifting}, the Two-Engine QSR module (QCN \texttt{V1--V5} + SMC committee in $\cC_n$), five-class classification with Level-2 Nyquist filtering, cost-normalized BALD active probing, and lazy on-demand navigation.}
+  \label{fig:phase4_arch}
+\end{figure}
+
+\subsection{Modular Pseudocode}
+\label{subsec:pseudocode}
+
+The full pipeline consists of four clean procedures (Algorithms~\ref{alg:fast_tour}--\ref{alg:lazy_nav}).
+
+\begin{algorithm}[h]
+\caption{\textsc{FastInitialTour}: short perimeter arc with $360^\circ$ Sweeps}
+\label{alg:fast_tour}
+\begin{algorithmic}[1]
+\Require sensor, egocentric controller $\mathrm{ctrl}$, state graph $G$, tour step budget $B_{\mathrm{tour}}$
+\State $\cO \gets [\,]$; $u_{\mathrm{cur}} \gets \mathrm{ctrl.observe\_initial}(\mathrm{sensor})$; $G.\mathrm{add\_confirmed}(u_{\mathrm{cur}})$
+\State $\cO.\mathrm{append}(\mathrm{ctrl.sweep\_360}(\mathrm{sensor}, G))$ \Comment{Initial $S^1$ fiber (\textbf{R1} edges)}
+\State $s \gets 0$
+\While{$s < B_{\mathrm{tour}}$}
+  \State $w \gets \mathrm{choose\_perimeter\_wall}(u_{\mathrm{cur}}, G)$ \Comment{Prefer full-view or $|\cV|\ge 2$}
+  \If{$w = \mathrm{None}$} \textbf{break} \EndIf
+  \State $\mathrm{out} \gets \mathrm{ctrl.attempt\_cross\_wall}(u_{\mathrm{cur}}, w, \mathrm{sensor})$; $s \gets s + \mathrm{out.steps}$
+  \If{$\mathrm{out.status} = \mathrm{BLOCKED}$}
+    \State $G.\mathrm{mark\_level2\_blocked}(u_{\mathrm{cur}}, w)$; $\cO.\mathrm{append}((\mathrm{blocked}, u_{\mathrm{cur}}, w))$; \textbf{continue}
+  \EndIf
+  \State $z' \gets \mathrm{out.observation}$ \Comment{Consolidated by \texttt{SemanticTemporalFilter}}
+  \State $G.\mathrm{add\_confirmed\_edge}(u_{\mathrm{cur}}, w, z', \mathrm{out.kind})$; $\cO.\mathrm{append}((\mathrm{out.kind}, u_{\mathrm{cur}}, w, z'))$
+  \State $u_{\mathrm{cur}} \gets z'$
+  \If{$\mathrm{out.kind} \in \{\mathrm{R2}, \mathrm{R3}\}$}
+    \State $\cO.\mathrm{append}(\mathrm{ctrl.sweep\_360}(\mathrm{sensor}, G))$ \Comment{Lift new base cell via \textbf{R1}}
+  \EndIf
+\EndWhile
+\State \Return $(\cO, u_{\mathrm{cur}})$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+\caption{\textsc{UpdateQSRBeliefAndClassify}: QCN \texttt{V1--V5} + SMC + Five-Class Taxonomy}
+\label{alg:update_belief}
+\begin{algorithmic}[1]
+\Require history $\cO$, graph $G$, QCN engine, SMC committee $\{(P^{(m)}, w^{(m)})\}_{m=1}^M$, cone $(r_{\min}, r_{\max}, \alpha)$, $d_{\min}$, $r_{\mathrm{Nyquist}}$, threshold $\delta$
+\State $(C, E_{\mathrm{adj}}) \gets \mathrm{SweepLifting}(\cO)$ \Comment{Merge \textbf{R1}-connected states into $\tilde{\omega}_r$}
+\State $\mathrm{QCN.propagate}(C, E_{\mathrm{adj}}, \alpha)$ \Comment{Level-1 \texttt{V1--V5}, $O(n^4)$; ignores \texttt{blocked}}
+\For{$m = 1 \dots M$}
+  \If{$\neg\,\mathrm{QCN.is\_compatible}(P^{(m)})$} $w^{(m)} \gets 0$
+  \Else \State $w^{(m)} \gets w^{(m)} \cdot \exp\bigl(\mathrm{logLik}_{\epsilon_L \ll \epsilon_F}(P^{(m)}; C, E_{\mathrm{adj}}, \alpha)\bigr)$ \EndIf
+\EndFor
+\State Normalize $\{w^{(m)}\}$; \textbf{if} $N_{\mathrm{eff}} = 1/\sum_m (w^{(m)})^2 < 0.35\,M$ \textbf{then} resample + MCMC jitter in $\cC_n$
+\ForAll{candidate state (and edge) $z$ surviving QCN}
+  \If{$z \in G.\mathrm{confirmed}$} $G.\mathrm{set\_class}(z, \mathrm{CONF})$; \textbf{continue} \EndIf
+  \State $p_z \gets \sum_m w^{(m)} \mathbb{I}[z \in \cS_1(P^{(m)}, \alpha)]$
+  \If{$p_z \le \delta$} $G.\mathrm{set\_class}(z, \mathrm{IMP})$
+  \Else
+    \State $w_{\mathrm{L2}} \gets \mathrm{estimate\_L2\_feasibility}(z, \mathrm{committee}, r_{\min}, r_{\max}, d_{\min}, r_{\mathrm{Nyquist}})$
+    \If{$G.\mathrm{is\_blocked}(z) \lor w_{\mathrm{L2}} = 0$} $G.\mathrm{set\_class}(z, \mathrm{BLK})$
+    \ElsIf{$p_z \ge 1 - \delta$} $G.\mathrm{set\_class}(z, \mathrm{CERT}, p_z, w_{\mathrm{L2}})$
+    \Else \State $G.\mathrm{set\_class}(z, \mathrm{HYP}, p_z, w_{\mathrm{L2}})$ \EndIf
+  \EndIf
+\EndFor
+\State \Return $(\Ent(\mathrm{committee}), G)$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+\caption{\textsc{ActiveProbeLoop}: cost-normalized BALD probing}
+\label{alg:active_probe}
+\begin{algorithmic}[1]
+\Require $u_{\mathrm{cur}}$, $\cO$, $G$, committee, $\mathrm{ctrl}$, $\tau_{\mathrm{stop}}$, $\varepsilon_H$, probe budget $B_{\mathrm{probe}}$
+\State $s \gets 0$
+\While{$s < B_{\mathrm{probe}}$ \textbf{and} $\Ent(\mathrm{committee}) \ge \varepsilon_H$}
+  \State $\cE_{\mathrm{cand}} \gets \{(u_{\mathrm{src}}, w) : u_{\mathrm{src}} \in \mathrm{CONF}\cup\mathrm{CERT},\; w \text{ adjacent to } \mathrm{HYP}\}$
+  \State Select $e^* = \arg\max_{e \in \cE_{\mathrm{cand}}} w_{\mathrm{L2}}(e)\,\EIG_{\mathrm{BALD}}(e) / \Cost(u_{\mathrm{cur}} \to e)$
+  \If{$e^* = \mathrm{None}$ \textbf{or} $U(e^*) < \tau_{\mathrm{stop}}$} \textbf{break} \EndIf
+  \State $(u_{\mathrm{src}}, w) \gets e^*$
+  \State $\mathrm{nav} \gets \textsc{LazyOnDemandNavigate}(u_{\mathrm{cur}}, \{u_{\mathrm{src}}\}, \cO, G, \mathrm{ctrl}, \mathrm{committee})$
+  \State $u_{\mathrm{cur}} \gets \mathrm{nav.final}$; $s \gets s + \mathrm{nav.steps}$; \textbf{if} $u_{\mathrm{cur}} \ne u_{\mathrm{src}}$ \textbf{then continue}
+  \State $\mathrm{res} \gets \mathrm{ctrl.attempt\_cross\_wall}(u_{\mathrm{src}}, w, \mathrm{sensor})$; $s \gets s + \mathrm{res.steps}$
+  \If{$\mathrm{res.status} = \mathrm{BLOCKED}$}
+    \State $G.\mathrm{mark\_level2\_blocked}(u_{\mathrm{src}}, w)$; $\cO.\mathrm{append}((\mathrm{blocked}, u_{\mathrm{src}}, w))$ \Comment{Level 2 only}
+  \Else
+    \State $G.\mathrm{add\_confirmed\_edge}(u_{\mathrm{src}}, w, \mathrm{res.obs}, \mathrm{res.kind})$; $\cO.\mathrm{append}((\mathrm{res.kind}, u_{\mathrm{src}}, w, \mathrm{res.obs}))$
+    \State $u_{\mathrm{cur}} \gets \mathrm{res.obs}$; $\textsc{UpdateQSRBeliefAndClassify}(\dots)$ \Comment{Level 1 update}
+  \EndIf
+\EndWhile
+\State \Return $(u_{\mathrm{cur}}, G)$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+\caption{\textsc{LazyOnDemandNavigate}: verify inferred edges during execution}
+\label{alg:lazy_nav}
+\begin{algorithmic}[1]
+\Require $u_{\mathrm{cur}}$, goal predicate set $\mathcal{G}$, $\cO$, $G$, $\mathrm{ctrl}$, committee, $\mathrm{max\_replans}$
+\State $s \gets 0$
+\For{$k = 1 \dots \mathrm{max\_replans}$}
+  \If{$u_{\mathrm{cur}} \in \mathcal{G}$} \Return $(\mathrm{SUCCESS}, u_{\mathrm{cur}}, s)$ \EndIf
+  \State $\pi_{\mathrm{path}} \gets \mathrm{Dijkstra}(G, u_{\mathrm{cur}}, \mathcal{G}, \text{allowed}=\mathrm{CONF}\cup\mathrm{CERT}, \text{penalties}=(\rho_{\mathrm{cert}}, \rho_{\mathrm{fail}}))$
+  \If{$\pi_{\mathrm{path}}$ is empty} \Return $(\mathrm{UNREACHABLE}, u_{\mathrm{cur}}, s)$ \EndIf
+  \ForAll{$(u \xrightarrow{w} v) \in \pi_{\mathrm{path}}$}
+    \State $\mathrm{res} \gets \mathrm{ctrl.attempt\_cross\_wall}(u, w, \mathrm{sensor})$; $s \gets s + \mathrm{res.steps}$
+    \If{$\mathrm{res.status} = \mathrm{BLOCKED}$}
+      \State $G.\mathrm{mark\_level2\_blocked}(u, w)$; $\cO.\mathrm{append}((\mathrm{blocked}, u, w))$; \textbf{break} \Comment{Replan}
+    \EndIf
+    \State $G.\mathrm{add\_confirmed\_edge}(u, w, \mathrm{res.obs}, \mathrm{res.kind})$; $u_{\mathrm{cur}} \gets \mathrm{res.obs}$
+    \If{$\mathrm{res.obs} = v$} $G.\mathrm{set\_class}(v, \mathrm{CONF})$ \Comment{Verified on demand!}
+    \Else \State $\cO.\mathrm{append}((\mathrm{res.kind}, u, w, \mathrm{res.obs}))$; $\textsc{UpdateQSRBeliefAndClassify}(\dots)$; \textbf{break} \EndIf
+  \EndFor
+\EndFor
+\State \Return $(\mathrm{MAX\_REPLANS}, u_{\mathrm{cur}}, s)$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Stratified Salience and Minimal Navigable Backbone Integration}
+
+\thesisbadge{} Dynamic stratified salience connects directly to Algorithms~\ref{alg:update_belief}--\ref{alg:active_probe} without discarding presence awareness: Tier~0 tracks \emph{all} visible objects in $\cV(x)$ (zero hard \texttt{Top-K} cut), Tier~1 applies \texttt{V3} chirotope reasoning on medium/high-salience landmarks ($k_L \approx 4$--$6$), and Tier~2 activates \texttt{V4}/\texttt{V5} depth reasoning only on primary nearby pairs with non-marginal separation ($k_F \approx 3$--$4$). Thus Engines A and B remain compact even in cluttered rooms.
+
+For pure navigation tasks, the lower bound on graph size corresponds conceptually to a \emph{Connected Dominating Set} of macro-states augmented by egocentric executability. To measure this empirically, we define a \textbf{breakdown curve} protocol: progressively prune states with inscribed radius $r_{\mathrm{in}} < \lambda$ ($\lambda \in \{0.0, 0.15, 0.25, 0.35, 0.50, 0.70\}\,\mathrm{m}$) or drop low-salience Tier-2 depth pairs, then measure \texttt{Nav Success \%}, \texttt{Detour Ratio}, replan rate, and residual cell diameter across a fixed suite of \texttt{(start -> goal)} tasks.
+
+\subsection{Two-Stage Experimental Validation Protocol and Ablation Matrix}
+\label{subsec:protocol}
+
+Before migrating to a physical robot ($2$--$3$ well-separated landmarks in laboratory trials), the Phase-4 algorithm will be validated in simulation across two progressive stages against \texttt{EgocentricFrontierExplorer} (and exact \texttt{nbv\_set\_cover}):
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Stage 1 (Exact Simulation, $n = 3, 4, 5, 6$):} acute, obtuse, and equilateral triangles ($n=3$); convex, interior-point, and near-cocircular quadrilaterals ($n=4$); random layouts, dense clusters, and walled/cluttered rooms ($n=5, 6$), plus Panda3D \texttt{occlusion\_3d=True} tests. Primary check: $0\%$ \emph{False-Impossible Rate} ($H_1$), step/time savings ($H_2$), and lazy \texttt{Nav Success \%} ($H_3$).
+  \item \textbf{Stage 2 (Noisy Perception, $n = 3, 4, 5$):} simulated \texttt{YOLOE}/VLM sensors with asymmetric flip rates ($\epsilon_L \in [0.01, 0.03]$, $\epsilon_F \in [0.08, 0.20]$), correlated persistent depth bias, transient dropouts, and an optional motion-parallax variant lowering $\epsilon_F$.
+\end{itemize}
+
+\begin{table}[h]
+  \centering
+  \caption{Quantitative metrics and ablation matrix for Phase-4 validation.}
+  \label{tab:ablation_metrics}
+  \small
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Ablation & Configuration & Research Question Isolated \\
+    \midrule
+    \texttt{A0} & \texttt{EgocentricFrontierExplorer} (no QSR inference) & Uninformed physical-time \& step baseline. \\
+    \texttt{A1} & Fast Tour + QCN/SMC + Lazy Nav ($B_{\mathrm{probe}} = 0$) & Pure inference precision/recall \& lazy verification ($H_1, H_3$). \\
+    \texttt{A2} & \texttt{A1} + Active Probe ($\IG/\Cost$, uniform $w_{\mathrm{L2}}$) & Speedup from information-seeking probing ($H_2$). \\
+    \texttt{A3} & Full (\texttt{EIG\_BALD}/$\Cost$ + Nyquist $w_{\mathrm{L2}}$ + salience) & Robustness to VLM noise, slivers, and clutter. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Tracked metrics:} (1) exploration steps and equivalent $1\times$ physical time ($\Delta t = 0.05\,\mathrm{s}$); (2) inference Precision, Recall, and \emph{False-Impossible Rate} ($0\%$ target in Stage~1); (3) hypothesis-collapse curves $|\cH_t|$ (or $N_{\mathrm{eff}}$) and $\Ent(\cH_t)$ versus steps; (4) \texttt{Nav Success \%}, \texttt{Detour Ratio}, replan count, and collision count ($0$ target) under lazy on-demand execution; and (5) the pruning \emph{breakdown curve} identifying the minimal navigable backbone.

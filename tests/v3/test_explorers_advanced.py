@@ -195,17 +195,32 @@ def test_advanced_explorers_faster_than_sweep_and_active_frontier_2obj():
     assert s_nbv < s_af
 
 
+def _wide_room_bounds(world: dict[str, tuple[float, float]], start_pose: Pose2D, sc: ConeSensorConfig, rr: float = 0.30) -> RoomBounds:
+    """Legacy v3.0 wide room margin (r_max + robot_radius + 0.50) for non-shielded TopometricNBV tests."""
+    wall_margin = sc.r_max + rr + 0.50
+    start_margin = rr + 0.80
+    xs = [p[0] for p in world.values()]
+    ys = [p[1] for p in world.values()]
+    return RoomBounds(
+        min_x=math.floor(min([px - wall_margin for px in xs] + [start_pose.x - start_margin]) * 2.0) / 2.0,
+        max_x=math.ceil(max([px + wall_margin for px in xs] + [start_pose.x + start_margin]) * 2.0) / 2.0,
+        min_y=math.floor(min([py - wall_margin for py in ys] + [start_pose.y - start_margin]) * 2.0) / 2.0,
+        max_y=math.ceil(max([py + wall_margin for py in ys] + [start_pose.y + start_margin]) * 2.0) / 2.0,
+    )
+
+
 def test_far_start_empty_space_recovery_2obj_and_4obj():
     from v3.web.scenarios import generate_2d_scenario
 
     # 2obj random seed=0 starts outside sensor range of both objects (0 seen initially)
     sc2 = generate_2d_scenario(n_objects=2, layout="random", seed=0)
-    b2 = sc2["room_bounds"]
-    cfg2 = sc2["sensor_config"]
+    cfg2 = ConeSensorConfig(r_min=0.85, r_max=4.5, alpha=math.radians(45.0))
+    start2 = Pose2D(0.0, -3.2, 0.0)
+    b2 = _wide_room_bounds(sc2["world"], start2, cfg2)
     gt2 = build_reachable_gt_graph(
         sc2["world"],
         cfg2,
-        sc2["start_pose"],
+        start2,
         bounds=(b2.min_x, b2.max_x, b2.min_y, b2.max_y),
         obstacles=sc2["obstacles"],
         robot_radius=0.30,
@@ -215,7 +230,7 @@ def test_far_start_empty_space_recovery_2obj_and_4obj():
         env2 = Sim2DEnv(
             world=sc2["world"],
             sensor_config=cfg2,
-            start_pose=sc2["start_pose"],
+            start_pose=start2,
             obstacles=sc2["obstacles"],
             room_bounds=b2,
         )
@@ -238,8 +253,8 @@ def test_far_start_empty_space_recovery_2obj_and_4obj():
 
     # 4obj random seed=0 starts far away (sees at most 1 object initially)
     sc4 = generate_2d_scenario(n_objects=4, layout="random", seed=0)
-    b4 = sc4["room_bounds"]
     cfg4 = sc4["sensor_config"]
+    b4 = _wide_room_bounds(sc4["world"], sc4["start_pose"], cfg4)
     gt4 = build_reachable_gt_graph(
         sc4["world"],
         cfg4,
@@ -279,8 +294,8 @@ def test_topometric_nbv_5obj_high_completeness_low_collisions():
     from v3.web.scenarios import generate_2d_scenario
 
     sc5 = generate_2d_scenario(n_objects=5, layout="default", seed=0)
-    b5 = sc5["room_bounds"]
     cfg5 = sc5["sensor_config"]
+    b5 = _wide_room_bounds(sc5["world"], sc5["start_pose"], cfg5)
     gt5 = build_reachable_gt_graph(
         sc5["world"],
         cfg5,

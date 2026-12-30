@@ -69,7 +69,7 @@ class SweepAndProbe:
             self.on_reasoning({"phase": phase, "message": message, **details})
 
     def _run_station(self, agent: Any, station_idx: int = 0) -> None:
-        pose = agent.env.get_pose()
+        pose = agent.get_pose()
         self._emit_reasoning(
             "sweep",
             f"Stazione {station_idx}: rotazione 360° da ({pose.x:.2f}, {pose.y:.2f})",
@@ -483,13 +483,13 @@ class ActiveFrontierExplorer:
     ) -> list[tuple[float, float]]:
         i0 = len(agent.trace) - 1
         arcs = run_sweep(agent)
-        station_xy = agent.env.get_pose().position
+        station_xy = agent.get_pose().position
         self._update_bearing_estimates(station_xy, agent.trace[i0:], agent.graph, rays, est_pos)
         self._emit_reasoning(
             "sweep",
             f"Stazione {station_idx}: sweep 360° completato ({len(est_pos)} landmark stimati, {agent.graph.num_nodes} nodi, {agent.graph.num_edges} archi)",
             station=station_idx,
-            pose=[station_xy[0], station_xy[1], agent.env.get_pose().theta],
+            pose=[station_xy[0], station_xy[1], agent.get_pose().theta],
             est_pos={k: [round(v[0], 3), round(v[1], 3)] for k, v in est_pos.items()},
             nodes=agent.graph.num_nodes,
             edges=agent.graph.num_edges,
@@ -821,9 +821,9 @@ class ActiveFrontierExplorer:
                     for dth in (0.0, -0.05, 0.05):
                         if agent.graph.has_edge(u, v):
                             break
-                        cur_th = agent.env.get_pose().theta
+                        cur_th = agent.get_pose().theta
                         agent.rotate(wrap_angle(th + dth - cur_th))
-                        pnow = agent.env.get_pose()
+                        pnow = agent.get_pose()
                         dir_xy = (sign_dir * math.cos(pnow.theta), sign_dir * math.sin(pnow.theta))
                         safe_d = _clamp_ray_to_avoid(
                             pnow.position, dir_xy, probe_d, avoid_pts, clearance=self.min_obstacle_clearance
@@ -836,7 +836,7 @@ class ActiveFrontierExplorer:
                             # If event didn't link immediately, push a tiny step further to cross completely
                             if abs(moved) < safe_d - 0.03:
                                 extra = _clamp_ray_to_avoid(
-                                    agent.env.get_pose().position,
+                                    agent.get_pose().position,
                                     dir_xy,
                                     0.14,
                                     avoid_pts,
@@ -871,7 +871,7 @@ class ActiveFrontierExplorer:
                         i0 = len(agent.trace) - 1
                         run_sweep(agent)
                         self._update_bearing_estimates(
-                            agent.env.get_pose().position, agent.trace[i0:], agent.graph, rays, est_pos
+                            agent.get_pose().position, agent.trace[i0:], agent.graph, rays, est_pos
                         )
                         if agent.graph.has_edge(u, v):
                             made_progress = True
@@ -896,9 +896,9 @@ class ActiveFrontierExplorer:
                         for dth in (0.0, -0.05, 0.05):
                             if agent.graph.has_edge(u, v):
                                 break
-                            cur_th = agent.env.get_pose().theta
+                            cur_th = agent.get_pose().theta
                             agent.rotate(wrap_angle(th + dth - cur_th))
-                            pnow = agent.env.get_pose()
+                            pnow = agent.get_pose()
                             dir_xy = (sign_dir * math.cos(pnow.theta), sign_dir * math.sin(pnow.theta))
                             safe_d = _clamp_ray_to_avoid(pnow.position, dir_xy, probe_d, avoid_pts, clearance=0.72)
                             if safe_d > 0.03:
@@ -927,7 +927,7 @@ class ActiveFrontierExplorer:
         for _st in range(self.max_stations):
             n_before = agent.graph.num_nodes
             e_before = agent.graph.num_edges
-            cur_xy = agent.env.get_pose().position
+            cur_xy = agent.get_pose().position
             visited_stations.append(cur_xy)
 
             new_hints = self._run_station(agent, rays, est_pos, station_idx=_st)
@@ -937,7 +937,8 @@ class ActiveFrontierExplorer:
 
             # Cautious parallax bootstrap: if any object has < 2 rays, sidestep perpendicularly
             if est_pos and any(len(rays.get(oid, ())) < 2 for oid in est_pos):
-                mean_phi = _circular_mean([rays[oid][-1][1] for oid in est_pos if rays.get(oid)])
+                ray_angles = [rays[oid][-1][1] for oid in est_pos if rays.get(oid)]
+                mean_phi = _circular_mean(ray_angles) if ray_angles else 0.0
                 step_d = 1.35
                 best_bp: Optional[tuple[float, float]] = None
                 best_min_d = -1.0
@@ -998,7 +999,7 @@ class ActiveFrontierExplorer:
             reached = _safe_transit(agent, best_q, avoid_points=list(est_pos.values()))
             if not reached:
                 blocked_spots.append(best_q)
-                if math.hypot(agent.env.get_pose().x - cur_xy[0], agent.env.get_pose().y - cur_xy[1]) < 0.3:
+                if math.hypot(agent.get_pose().x - cur_xy[0], agent.get_pose().y - cur_xy[1]) < 0.3:
                     continue
 
         # Phase 2: symbolic missing-wall closure for 100% single-wall edge completeness

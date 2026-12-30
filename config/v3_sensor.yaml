@@ -4,6 +4,7 @@ sensor:
   r_max: 4.2
   alpha_deg: 45.0
   occlusion_3d_default: false
+  max_visible_objects: null  # Optional Top-K nearest objects in FOV (e.g. 3); null/0 = unlimited
 
 robot:
   radius: 0.30

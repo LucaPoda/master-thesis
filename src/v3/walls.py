@@ -6,6 +6,8 @@ primitive kind/sign. Never raises AssertionError on invariance violations.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from v3.types import (
     IN_FRONT_OF,
     LEFT_OF,
@@ -31,6 +33,7 @@ def deduce_walls(
     z1: View,
     primitive_kind: str,
     sign: int = 0,
+    max_visible_objects: Optional[int] = None,
 ) -> WallDeductionResult:
     """Deduce crossed wall(s) purely symbolically from z0 -> z1 and primitive metadata."""
     if z0 == z1:
@@ -39,6 +42,32 @@ def deduce_walls(
     enter = sorted(z1.visible - z0.visible)
     leave = sorted(z0.visible - z1.visible)
     keep = sorted(z0.visible & z1.visible)
+
+    rel_walls: list[Wall] = []
+    for idx, a in enumerate(keep):
+        for b in keep[idx + 1 :]:
+            for kind in (LEFT_OF, IN_FRONT_OF):
+                s0 = _pair_relation_sign(z0, kind, a, b)
+                s1 = _pair_relation_sign(z1, kind, a, b)
+                if s0 != s1:
+                    rel_walls.append(make_wall(kind, a, b))
+
+    # Top-K 1-for-1 nearest-object swap: clean single visibility wall with zero E2 multi-wall violation
+    if (
+        max_visible_objects is not None
+        and len(z0.visible) == max_visible_objects
+        and len(z1.visible) == max_visible_objects
+        and len(enter) == 1
+        and len(leave) == 1
+        and not rel_walls
+    ):
+        if primitive_kind == "rot" and sign > 0:
+            sw = make_wall("cone_plus", enter[0])
+        elif primitive_kind == "rot" and sign < 0:
+            sw = make_wall("cone_minus", enter[0])
+        else:
+            sw = make_wall("visibility", enter[0])
+        return WallDeductionResult(walls=(sw,), violations=(), edge_category="visibility")
 
     vis_walls: list[Wall] = []
     for obj in enter:
@@ -56,15 +85,6 @@ def deduce_walls(
             vis_walls.append(make_wall("cone_plus", obj))
         else:
             vis_walls.append(make_wall("visibility", obj))
-
-    rel_walls: list[Wall] = []
-    for idx, a in enumerate(keep):
-        for b in keep[idx + 1 :]:
-            for kind in (LEFT_OF, IN_FRONT_OF):
-                s0 = _pair_relation_sign(z0, kind, a, b)
-                s1 = _pair_relation_sign(z1, kind, a, b)
-                if s0 != s1:
-                    rel_walls.append(make_wall(kind, a, b))
 
     all_walls = tuple(vis_walls + rel_walls)
     violations: list[InvarianceViolation] = []

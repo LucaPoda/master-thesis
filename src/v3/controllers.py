@@ -11,7 +11,12 @@ from typing import Optional, Sequence
 import numpy as np
 from scipy.optimize import minimize
 
-from v3.ports import OracleGeometryProvider
+from v3.ports import LocalGeometryProvider, LocalRangeSensor
+from v3.range_sensor import (
+    filter_scan_hit_points,
+    scan_min_clearance,
+    scan_step_is_safe,
+)
 from v3.se2_cells import (
     FaceProblem,
     SE2CellModel,
@@ -24,6 +29,7 @@ from v3.se2_cells import (
 from v3.types import (
     KinematicsMode,
     Pose2D,
+    RangeScan,
     VelocityCmd,
     View,
     Wall,
@@ -81,6 +87,7 @@ class FaceTargetedFunnel:
         vortex_gain: float = 0.9,
         robot_radius: float = 0.30,
         safety_margin: float = 0.12,
+        range_sensor: Optional[LocalRangeSensor] = None,
     ) -> None:
         self.cell_model = cell_model
         self.v_max = float(v_max)
@@ -90,6 +97,7 @@ class FaceTargetedFunnel:
         self.vortex_gain = float(vortex_gain)
         self.robot_radius = float(robot_radius)
         self.safety_margin = float(safety_margin)
+        self.range_sensor: Optional[LocalRangeSensor] = range_sensor
 
         self.last_phase: str = "align"
         self.last_potential: float = 0.0
@@ -109,7 +117,7 @@ class FaceTargetedFunnel:
         dst_view: View,
         edge_walls: Sequence[Wall],
         pose: Pose2D,
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
     ) -> None:
         self._problem = self.cell_model.build_face_problem(
             geometry=geometry,
@@ -134,10 +142,37 @@ class FaceTargetedFunnel:
         self,
         pose: Pose2D,
         cmd: VelocityCmd,
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
         dt: float,
+        scan: Optional[RangeScan] = None,
     ) -> VelocityCmd:
         """Project away any inward component if next step would violate obstacle/wall clearance."""
+        if scan is not None:
+            clearance_req = self.robot_radius + 0.08
+            hit_pts = filter_scan_hit_points(scan, max_dist=clearance_req + 0.6, sector_deg=15.0)
+            vx_b, vy_b = cmd.vx, cmd.vy
+            for xb, yb in hit_pts:
+                d = math.hypot(xb, yb)
+                if d < 1e-6:
+                    continue
+                nx, ny = -xb / d, -yb / d
+                h = d - clearance_req
+                dot = vx_b * nx + vy_b * ny
+                if h + dot * dt < 0.0 and dot < 0.0:
+                    vx_b -= (dot + h / max(dt, 1e-3)) * nx
+                    vy_b -= (dot + h / max(dt, 1e-3)) * ny
+            if not scan_step_is_safe(scan, vx_b * dt, vy_b * dt, clearance_req):
+                lo, hi = 0.0, 1.0
+                for _ in range(10):
+                    mid = 0.5 * (lo + hi)
+                    if scan_step_is_safe(scan, mid * vx_b * dt, mid * vy_b * dt, clearance_req):
+                        lo = mid
+                    else:
+                        hi = mid
+                vx_b *= lo
+                vy_b *= lo
+            return _clamp_holonomic(VelocityCmd(vx_b, vy_b, cmd.omega), self.v_max, self.omega_max)
+
         obs = geometry.get_obstacles()
         bounds = geometry.get_room_bounds()
         if not obs and bounds is None:
@@ -170,7 +205,7 @@ class FaceTargetedFunnel:
         src_view: View,
         dst_view: View,
         edge_walls: Sequence[Wall],
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
         dt: float,
     ) -> VelocityCmd:
         if self._problem is None:
@@ -180,7 +215,11 @@ class FaceTargetedFunnel:
         prob = self._problem
         cm = self.cell_model
 
-        self.last_min_clearance = min_obstacle_clearance(geometry, pose, self.robot_radius)
+        scan: Optional[RangeScan] = self.range_sensor.scan() if self.range_sensor is not None else None
+        if scan is not None:
+            self.last_min_clearance = scan_min_clearance(scan, self.robot_radius)
+        else:
+            self.last_min_clearance = min_obstacle_clearance(geometry, pose, self.robot_radius)
 
         if self._prev_pose is not None:
             moved = math.sqrt(cm.se2_dist_sq_with_grad(pose, self._prev_pose)[0])
@@ -328,7 +367,7 @@ class FaceTargetedFunnel:
                 vx_w = vy_w = omega = 0.0
 
         cmd = _clamp_holonomic(_world_to_body_vel(vx_w, vy_w, omega, pose.theta), self.v_max, self.omega_max)
-        return self._safe_step_filter(pose, cmd, geometry, dt)
+        return self._safe_step_filter(pose, cmd, geometry, dt, scan=scan)
 
 
 class CLFCBFCellController:
@@ -357,6 +396,7 @@ class CLFCBFCellController:
         safety_margin: float = 0.12,
         lookahead: float = 0.18,
         max_align_steps: int = 160,
+        range_sensor: Optional[LocalRangeSensor] = None,
     ) -> None:
         self.cell_model = cell_model
         self.kinematics: KinematicsMode = kinematics
@@ -371,6 +411,7 @@ class CLFCBFCellController:
         self.safety_margin = float(safety_margin)
         self.lookahead = float(lookahead)
         self.max_align_steps = int(max_align_steps)
+        self.range_sensor: Optional[LocalRangeSensor] = range_sensor
 
         self.last_phase: str = "align"
         self.last_potential: float = 0.0
@@ -396,8 +437,19 @@ class CLFCBFCellController:
         dst_view: View,
         edge_walls: Sequence[Wall],
         pose: Pose2D,
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
     ) -> None:
+        post_m = 0.22
+        if hasattr(geometry, "wall_uncertainty"):
+            sigma_max = 0.0
+            for ew in edge_walls:
+                try:
+                    sig = float(geometry.wall_uncertainty(ew, pose))
+                except Exception:
+                    sig = 0.0
+                if sig > sigma_max:
+                    sigma_max = sig
+            post_m = max(0.22, 0.22 + 1.5 * min(0.25, sigma_max))
         self._problem = self.cell_model.build_face_problem(
             geometry=geometry,
             src_view=src_view,
@@ -407,7 +459,7 @@ class CLFCBFCellController:
             robot_radius=self.robot_radius,
             safety_margin=self.safety_margin,
             pre_margin=0.14,
-            post_margin=0.22,
+            post_margin=post_m,
         )
         self.last_phase = "align"
         self._align_steps = 0
@@ -433,17 +485,41 @@ class CLFCBFCellController:
         s = math.sin(theta)
         return (c * grad_w[0] + s * grad_w[1], grad_w[2])
 
-    def _hard_min_clearance(self, geometry: OracleGeometryProvider, pose: Pose2D, radius: float) -> float:
+    def _hard_min_clearance(self, geometry: LocalGeometryProvider, pose: Pose2D, radius: float) -> float:
         return min_obstacle_clearance(geometry, pose, radius)
 
     def _discrete_safety_filter(
         self,
         pose: Pose2D,
         cmd: VelocityCmd,
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
         dt: float,
+        scan: Optional[RangeScan] = None,
     ) -> VelocityCmd:
         """Binary-search scale linear velocity so Euler preview stays collision-free."""
+        if scan is not None:
+            safe_r = self.robot_radius + 0.08
+            if scan_step_is_safe(scan, cmd.vx * dt, cmd.vy * dt, safe_r):
+                return cmd
+            if not scan_step_is_safe(scan, 0.0, 0.0, safe_r):
+                pts = scan.body_hit_points(max_dist=safe_r + 0.25)
+                if not pts:
+                    return VelocityCmd(0.0, 0.0, cmd.omega)
+                cx, cy = min(pts, key=lambda p: p[0] * p[0] + p[1] * p[1])
+                dot = cmd.vx * (-cx) + cmd.vy * (-cy)
+                if dot > 0.0:
+                    return cmd
+                return VelocityCmd(0.0, 0.0, cmd.omega)
+            lo, hi = 0.0, 1.0
+            for _ in range(12):
+                mid = 0.5 * (lo + hi)
+                if scan_step_is_safe(scan, mid * cmd.vx * dt, mid * cmd.vy * dt, safe_r):
+                    lo = mid
+                else:
+                    hi = mid
+            vy_out = 0.0 if self.kinematics == "diff_drive" else lo * cmd.vy
+            return VelocityCmd(lo * cmd.vx, vy_out, cmd.omega)
+
         obs = geometry.get_obstacles()
         bounds = geometry.get_room_bounds()
         if not obs and bounds is None:
@@ -479,7 +555,7 @@ class CLFCBFCellController:
         src_view: View,
         dst_view: View,
         edge_walls: Sequence[Wall],
-        geometry: OracleGeometryProvider,
+        geometry: LocalGeometryProvider,
         dt: float,
     ) -> VelocityCmd:
         if self._problem is None:
@@ -489,27 +565,42 @@ class CLFCBFCellController:
         prob = self._problem
         cm = self.cell_model
 
-        self.last_min_clearance = self._hard_min_clearance(geometry, pose, self.robot_radius)
+        scan: Optional[RangeScan] = self.range_sensor.scan() if self.range_sensor is not None else None
+        if scan is not None:
+            self.last_min_clearance = scan_min_clearance(scan, self.robot_radius)
+        else:
+            self.last_min_clearance = self._hard_min_clearance(geometry, pose, self.robot_radius)
 
         # Emergency recovery if initialized strictly inside an obstacle safety zone
         if self.last_min_clearance < 0.0:
-            worst_h = math.inf
-            worst_g = (1.0, 0.0, 0.0)
-            for o in geometry.get_obstacles():
-                h, g = obstacle_signed_distance(o, pose, self.robot_radius)
-                if h < worst_h:
-                    worst_h, worst_g = h, g
-            bounds = geometry.get_room_bounds()
-            if bounds is not None:
-                for h, g in room_bound_signed_distances(bounds, pose, self.robot_radius):
+            if scan is not None:
+                pts = scan.body_hit_points(max_dist=self.robot_radius + 0.5)
+                if pts:
+                    bx, by = min(pts, key=lambda p: p[0] * p[0] + p[1] * p[1])
+                    d = max(math.hypot(bx, by), 1e-6)
+                    nx, ny = -bx / d, -by / d
+                    if self.kinematics == "diff_drive":
+                        v = math.copysign(min(self.v_max, 0.5), nx) if abs(nx) > 1e-4 else 0.0
+                        return VelocityCmd(v, 0.0, 0.0)
+                    return _clamp_holonomic(VelocityCmd(nx * 0.6, ny * 0.6, 0.0), self.v_max, self.omega_max)
+            else:
+                worst_h = math.inf
+                worst_g = (1.0, 0.0, 0.0)
+                for o in geometry.get_obstacles():
+                    h, g = obstacle_signed_distance(o, pose, self.robot_radius)
                     if h < worst_h:
                         worst_h, worst_g = h, g
-            if self.kinematics == "diff_drive":
-                lg = self._lie_g_diff_drive(worst_g, pose.theta)
-                v = math.copysign(min(self.v_max, 0.5), lg[0]) if abs(lg[0]) > 1e-4 else 0.0
-                return VelocityCmd(v, 0.0, 0.0)
-            lg3 = self._lie_g_holonomic(worst_g, pose.theta)
-            return _clamp_holonomic(VelocityCmd(lg3[0] * 0.6, lg3[1] * 0.6, 0.0), self.v_max, self.omega_max)
+                bounds = geometry.get_room_bounds()
+                if bounds is not None:
+                    for h, g in room_bound_signed_distances(bounds, pose, self.robot_radius):
+                        if h < worst_h:
+                            worst_h, worst_g = h, g
+                if self.kinematics == "diff_drive":
+                    lg = self._lie_g_diff_drive(worst_g, pose.theta)
+                    v = math.copysign(min(self.v_max, 0.5), lg[0]) if abs(lg[0]) > 1e-4 else 0.0
+                    return VelocityCmd(v, 0.0, 0.0)
+                lg3 = self._lie_g_holonomic(worst_g, pose.theta)
+                return _clamp_holonomic(VelocityCmd(lg3[0] * 0.6, lg3[1] * 0.6, 0.0), self.v_max, self.omega_max)
 
         moved_step = 0.0
         if self._prev_pose is not None:
@@ -614,9 +705,14 @@ class CLFCBFCellController:
         dy = pose.y - target.y
         rho = math.hypot(dx, dy)
 
-        # Precompute hard obstacle terms once for both orbit steering and QP CBFs
-        obs_clear_req = self.robot_radius + self.safety_margin
-        hard_obs_terms = obstacle_terms_from_geometry(geometry, obs_clear_req)
+        # Precompute hard obstacle terms (body-frame rangefinder hits OR legacy geometry obstacles)
+        obs_clear_req = self.robot_radius + (max(self.safety_margin, 0.14) if scan is not None else self.safety_margin)
+        body_hits: list[tuple[float, float]] = (
+            filter_scan_hit_points(scan, max_dist=obs_clear_req + 0.85, sector_deg=15.0)
+            if scan is not None
+            else []
+        )
+        hard_obs_terms = () if scan is not None else obstacle_terms_from_geometry(geometry, obs_clear_req)
 
         if self.kinematics == "holonomic":
             if self.last_phase == "align":
@@ -649,6 +745,18 @@ class CLFCBFCellController:
                         hv, hg = ot.eval_fn(pose)
                         if hv < hv_thresh and (dir_x * hg[0] + dir_y * hg[1]) < dot_thresh:
                             blk_candidates.append((hv, hg))
+                    if scan is not None and body_hits:
+                        c_o, s_o = math.cos(pose.theta), math.sin(pose.theta)
+                        for xb, yb in body_hits:
+                            d_b = math.hypot(xb, yb)
+                            if d_b < 1e-6:
+                                continue
+                            hv_b = d_b - obs_clear_req
+                            if hv_b < hv_thresh:
+                                nbx, nby = -xb / d_b, -yb / d_b
+                                hg_w = (c_o * nbx - s_o * nby, s_o * nbx + c_o * nby, 0.0)
+                                if (dir_x * hg_w[0] + dir_y * hg_w[1]) < dot_thresh:
+                                    blk_candidates.append((hv_b, hg_w))
                     if blk_candidates:
                         self._orbiting = True
                         self._orbit_steps += 1
@@ -784,30 +892,60 @@ class CLFCBFCellController:
 
         # 3. HARD obstacle & room-wall CBFs (NO slack!): -L_g h @ u <= gamma * (h - eps_dt)
         eps_dt = 0.5 * self.v_max * dt
-        for ot in hard_obs_terms:
-            hv, hg = ot.eval_fn(pose)
-            lg_h = self._lie_g_holonomic(hg, pose.theta) if is_holo else self._lie_g_diff_drive(hg, pose.theta)
-            row = [-c for c in lg_h] + [0.0] * (n_z - n_u)
-            rows_A.append(row)
-            rows_b.append(self.cbf_obs_gamma * (hv - eps_dt))
+        if scan is not None:
+            for xb, yb in body_hits:
+                d_b = math.hypot(xb, yb)
+                if d_b < 1e-6:
+                    continue
+                hv = d_b - obs_clear_req
+                nx, ny = -xb / d_b, -yb / d_b
+                if is_holo:
+                    row = [-nx, -ny, 0.0] + [0.0] * (n_z - n_u)
+                else:
+                    row = [-nx, 0.0] + [0.0] * (n_z - n_u)
+                rows_A.append(row)
+                rows_b.append(self.cbf_obs_gamma * (hv - eps_dt))
+        else:
+            for ot in hard_obs_terms:
+                hv, hg = ot.eval_fn(pose)
+                lg_h = self._lie_g_holonomic(hg, pose.theta) if is_holo else self._lie_g_diff_drive(hg, pose.theta)
+                row = [-c for c in lg_h] + [0.0] * (n_z - n_u)
+                rows_A.append(row)
+                rows_b.append(self.cbf_obs_gamma * (hv - eps_dt))
 
         # 4. Lookahead steering CBF for diff-drive (soft slack so hard feasibility is always kept)
         if not is_holo:
-            ql = Pose2D(
-                pose.x + self.lookahead * math.cos(pose.theta),
-                pose.y + self.lookahead * math.sin(pose.theta),
-                pose.theta,
-            )
-            c_t, s_t = math.cos(pose.theta), math.sin(pose.theta)
-            for ot in hard_obs_terms:
-                hv, hg = ot.eval_fn(ql)
-                if hv > 0.6:
-                    continue
-                lv = c_t * hg[0] + s_t * hg[1]
-                lw = self.lookahead * (-s_t * hg[0] + c_t * hg[1])
-                row = [-lv, -lw, 0.0, 0.0, 0.0, -1.0]
-                rows_A.append(row)
-                rows_b.append(self.cbf_obs_gamma * hv)
+            if scan is not None:
+                for xb, yb in body_hits:
+                    dlx = self.lookahead - xb
+                    dly = -yb
+                    dl = math.hypot(dlx, dly)
+                    if dl < 1e-6:
+                        continue
+                    hv = dl - obs_clear_req
+                    if hv > 0.6:
+                        continue
+                    lv = dlx / dl
+                    lw = self.lookahead * (dly / dl)
+                    row = [-lv, -lw, 0.0, 0.0, 0.0, -1.0]
+                    rows_A.append(row)
+                    rows_b.append(self.cbf_obs_gamma * hv)
+            else:
+                ql = Pose2D(
+                    pose.x + self.lookahead * math.cos(pose.theta),
+                    pose.y + self.lookahead * math.sin(pose.theta),
+                    pose.theta,
+                )
+                c_t, s_t = math.cos(pose.theta), math.sin(pose.theta)
+                for ot in hard_obs_terms:
+                    hv, hg = ot.eval_fn(ql)
+                    if hv > 0.6:
+                        continue
+                    lv = c_t * hg[0] + s_t * hg[1]
+                    lw = self.lookahead * (-s_t * hg[0] + c_t * hg[1])
+                    row = [-lv, -lw, 0.0, 0.0, 0.0, -1.0]
+                    rows_A.append(row)
+                    rows_b.append(self.cbf_obs_gamma * hv)
 
         A = np.asarray(rows_A, dtype=float)
         b = np.asarray(rows_b, dtype=float)
@@ -863,7 +1001,7 @@ class CLFCBFCellController:
         cmd = _clamp_holonomic(raw_cmd, self.v_max, self.omega_max)
         if not is_holo:
             cmd = VelocityCmd(cmd.vx, 0.0, cmd.omega)
-        cmd = self._discrete_safety_filter(pose, cmd, geometry, dt)
+        cmd = self._discrete_safety_filter(pose, cmd, geometry, dt, scan=scan)
 
         # Also check that CLF direction is valid: when d_pre < 0.25 and all_face_min > 0.01
         # we can enter cross cleanly; also detect pure rotation completion!
@@ -918,7 +1056,7 @@ class CLFCBFCellController:
                                 cmd = VelocityCmd(math.copysign(min(0.25, self.v_max), lg[0]), 0.0, 0.0)
                             else:
                                 cmd = VelocityCmd(0.0, 0.0, 0.0)
-                        cmd = self._discrete_safety_filter(pose, cmd, geometry, dt)
+                        cmd = self._discrete_safety_filter(pose, cmd, geometry, dt, scan=scan)
             # Also guard against starting within 0.002 m of a wall (just after crossing into u!):
             # push gently inward if Euler preview crosses ANY u wall <= 0.0!
             near_u = [(t, t.eval_fn(pose)[0]) for t in u_align_check]
@@ -946,6 +1084,6 @@ class CLFCBFCellController:
                             cmd = VelocityCmd(0.0, 0.0, math.copysign(min(0.5, self.omega_max), lg[1]))
                         elif abs(lg[0]) > 0.05:
                             cmd = VelocityCmd(math.copysign(min(0.3, self.v_max), lg[0]), 0.0, 0.0)
-                    cmd = self._discrete_safety_filter(pose, cmd, geometry, dt)
+                    cmd = self._discrete_safety_filter(pose, cmd, geometry, dt, scan=scan)
 
         return cmd

@@ -86,10 +86,13 @@ Per la formalizzazione completa dei fix matematici, delle decisioni architettura
 * **Web UI a 2 schede & payload delta:** Tab 1 (*Esplorazione & Navigazione*) con toggle **`Live | Replay`** (scrubber, play/pause, selezione sotto-task, rinomina run e ispezione geometrica su `/api/replay/*`); Tab 2 (*Laboratorio Movimenti Isolati*) su grafo completo esatto (`320×320`, bordi vettoriali, transizioni animate e payload delta). Linguaggio naturale italiano + formula unificato tra Web e Report.
 * **Report Markdown raggruppato per run/suite:** `src/v3/reporting.py` (`scripts/build_v3_report.py`) genera `docs/04_thesis_report/v3_baseline/report.md`, `figs/<group>/` e `report_manifest.json` garantendo che grafici e tabelle correlati di ogni gruppo provengano dalla stessa run/suite nominata.
 
-### `v3.1` — Rimozione `OracleGeometryProvider` dal Controllo & Percezione Reale
-* Stima online delle posizioni $\hat{p}_i$ e dei muri $g_k$ dai soli eventi di *Sweep* + odometria locale (spostando il controllo fuori dall'oracolo metrico GT).
-* Integrazione di `YoloDepthSensor` e `SimpleVLMSensor` dietro `QualitativeSensor`, attivando `IntraFrameQSRSanitizer` e `SemanticTemporalFilter` ereditati dalla `v2` (debounce anti-chatter sui muri $g_k \approx 0$).
-* Ablation comparativa `C0 (Oracle)` vs `C2 (YOLOE + Depth)` vs `C3 (Qwen-VL Edge)`.
+### `v3.1` — Distacco dal World Frame, Incertezza, Filtri `v2` Snelli & Robust CLF-CBF
+Il piano dettagliato (audit dei filtri di `study/non-deterministic-demo`, bordi non deterministici, loop closure e confronto CV leggera vs VLM) è documentato in [05_v31_uncertainty_filtering_and_perception_plan.md](05_v31_uncertainty_filtering_and_perception_plan.md). Sequenza in 4 sotto-fasi:
+* **`v3.1-A` (World-frame detachment):** `LocalOdometry` relativa (`odom` con deriva configurabile), `LocalRangeSensor` per CBF ostacoli e stima locale $(\hat{p}_i, \Sigma_i)$ dei landmark/muri dai soli eventi (sensore ancora esatto, 0 collisioni).
+* **`v3.1-B` (Modello di rumore):** `NoisyQualitativeSensor` configurabile via `config/v3_noise.yaml` (*miss*, *hallucination*, *swap* vicino ai muri $h^L/h^F \approx 0$, omissioni, bassa frequenza 2–5 Hz, `occlusion_3d=True`).
+* **`v3.1-C` (Pipeline filtri `v3` + HMM):** `QSRSanitizerV3` (antipodali/DAG) → `TransitiveClosureV3` → `TemporalHysteresisFilterV3` (4 stati + finestra scorrevole) → gating **R1–R3** → `BayesianStateResolver` (HMM snello su errori atomici + pruning archi spuri).
+* **`v3.1-D` (Controllo robusto & ablation):** margini $\hat{g}_k - \kappa\sigma_{g_k}$ in `CLFCBFCellController`, diagnostica Web UI (*Raw vs Filtered*, ellissi $\Sigma_i$, belief HMM) e benchmark ablation `C0` vs `Noisy Raw` vs `Isteresi` vs `Pipeline Completa`.
+* **Ponte verso `v3.2` (CV vs VLM):** come dettagliato in [02_perception_and_vlm_strategy.md](02_perception_and_vlm_strategy.md) e §4 di [05_v31_uncertainty_filtering_and_perception_plan.md](05_v31_uncertainty_filtering_and_perception_plan.md), il protocollo `QualitativeSensor` consente il confronto diretto `C0 (Oracle)` vs `C2 (CV leggera: YOLOE + Depth-Anything-V2-Small)` vs `C3 (VLM compatto)`.
 
 ### `v3.2` — Rilassamento E3 (Aliasing / Loop Closure), Oggetti Multipli & Robot Reali
 * Connessione di `TopologicalBayesFilter` dietro il protocollo `StateResolver` per gestire *perceptual aliasing* e istanze duplicate (disambiguazione via *order type* e descrizioni VLM).

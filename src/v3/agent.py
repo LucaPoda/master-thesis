@@ -6,7 +6,9 @@ import math
 from typing import Any, Callable, Optional
 
 from v3.graph import ExactViewResolver, StateGraph, TelemetryJSONLWriter
-from v3.ports import QualitativeSensor, RobotEnv, StateResolver
+from v3.odometry import LegacyEnvPoseProvider
+from v3.ports import LocalPoseProvider, LocalRangeSensor, QualitativeSensor, RobotEnv, StateResolver
+from v3.range_sensor import scan_direction_safe_distance
 from v3.types import (
     Event,
     InvarianceViolation,
@@ -15,6 +17,7 @@ from v3.types import (
     TraceEntry,
     VelocityCmd,
     View,
+    VisualObservation,
     make_wall,
 )
 from v3.walls import deduce_walls
@@ -37,6 +40,10 @@ class SemanticAgent:
         trans_resolution: float = 0.02,
         on_step: Optional[Callable[[dict[str, Any]], None]] = None,
         on_event: Optional[Callable[[Event, Pose2D, Pose2D], None]] = None,
+        pose_provider: Optional[LocalPoseProvider] = None,
+        range_sensor: Optional[LocalRangeSensor] = None,
+        allow_bisect: Optional[bool] = None,
+        proximity_stop_margin: float = 0.16,
     ) -> None:
         self.env = env
         self.sensor = sensor
@@ -47,22 +54,45 @@ class SemanticAgent:
         self.on_event = on_event
         self.rot_resolution = float(rot_resolution)
         self.trans_resolution = float(trans_resolution)
+        self.pose_provider: LocalPoseProvider = (
+            pose_provider if pose_provider is not None else LegacyEnvPoseProvider(env)
+        )
+        self.range_sensor: Optional[LocalRangeSensor] = range_sensor
+        self._allow_bisect: bool = (pose_provider is None) if allow_bisect is None else bool(allow_bisect)
+        self.proximity_stop_margin: float = float(proximity_stop_margin)
+        self.last_proximity_stop: bool = False
+        self._in_navigation: bool = False
 
         self.current_view: View = self.sensor.observe(self.env)
+        p0 = self.get_pose()
         self.current_node: NodeID = self.resolver.resolve(
             self.current_view,
             self.graph,
             current_node=None,
-            pose_hint=self.env.get_pose(),
+            pose_hint=p0,
             motion_kind="start",
+            obs_seq=getattr(self.sensor, "observation_seq", None),
         )
         self.trace: list[TraceEntry] = [
-            TraceEntry(pose=self.env.get_pose(), kind="start", node=self.current_node, collided=False)
+            TraceEntry(pose=p0, kind="start", node=self.current_node, collided=False)
         ]
         self.events: list[Event] = []
         self.violations: list[InvarianceViolation] = []
         self.collision_count: int = 0
         self._emit_telemetry("start", False, None, None)
+
+    @property
+    def last_visual(self) -> Optional[VisualObservation]:
+        """Return latest instantaneous camera-frame VisualObservation (zero centroids)."""
+        return getattr(self.sensor, "last_visual", None)
+
+    def set_navigation_mode(self, active: bool) -> None:
+        """Track whether the agent is executing closed-loop symbolic navigation."""
+        self._in_navigation = bool(active)
+
+    def get_pose(self) -> Pose2D:
+        """Return current robot pose from LocalPoseProvider (local `odom` in v3.1-A)."""
+        return self.pose_provider.get_pose()
 
     def _emit_telemetry(
         self,
@@ -73,7 +103,7 @@ class SemanticAgent:
     ) -> None:
         if self.telemetry is None and self.on_step is None:
             return
-        pose = self.env.get_pose()
+        pose = self.get_pose()
         rec = {
             "step": len(self.trace) - 1,
             "pose": [pose.x, pose.y, pose.theta],
@@ -93,7 +123,7 @@ class SemanticAgent:
     def sync_observation(self) -> bool:
         """Re-observe after an external teleport (env.set_pose) and update current node."""
         z_new = self.sensor.observe(self.env)
-        pose = self.env.get_pose()
+        pose = self.get_pose()
         changed = z_new != self.current_view
         self.current_view = z_new
         self.current_node = self.resolver.resolve(
@@ -102,6 +132,7 @@ class SemanticAgent:
             current_node=self.current_node,
             pose_hint=pose,
             motion_kind="start",
+            obs_seq=getattr(self.sensor, "observation_seq", None),
         )
         self.trace.append(TraceEntry(pose=pose, kind="start", node=self.current_node, collided=False))
         return changed
@@ -113,24 +144,79 @@ class SemanticAgent:
         kind: str,
         sign: int,
         old_pose: Optional[Pose2D] = None,
+        *,
+        skip_multiwall_link: bool = False,
+        resolved_node: Optional[NodeID] = None,
+        prev_visual: Optional[VisualObservation] = None,
+        cmd: Optional[VelocityCmd] = None,
     ) -> bool:
-        if z_new == self.current_view:
-            return False
         prev_pose = old_pose if old_pose is not None else self.trace[-1].pose
-        ded = deduce_walls(self.current_view, z_new, kind, sign=sign)
+        old_view = self.current_view
+        old_node = self.current_node
+        if resolved_node is None:
+            if z_new == self.current_view:
+                return False
+            new_node = self.resolver.resolve(
+                z_new,
+                self.graph,
+                current_node=old_node,
+                pose_hint=new_pose,
+                motion_kind=kind,
+                obs_seq=getattr(self.sensor, "observation_seq", None),
+            )
+        else:
+            new_node = resolved_node
+        # If BayesianStateResolver suppressed a noisy glitch/split, do NOT emit a fake self-loop or EKF update
+        if new_node == old_node:
+            return False
+        canon_view = self.graph.view_of(new_node)
+        k_max = getattr(self.sensor, "max_visible_objects", None)
+        ded = deduce_walls(old_view, canon_view, kind, sign=sign, max_visible_objects=k_max)
         if ded.violations:
             self.violations.extend(ded.violations)
-        old_node = self.current_node
-        new_node = self.resolver.resolve(
-            z_new,
-            self.graph,
-            current_node=old_node,
-            pose_hint=new_pose,
-            motion_kind=kind,
+        if skip_multiwall_link and len(ded.walls) > 1:
+            self.current_view = canon_view
+            self.current_node = new_node
+            return True
+        conf = (
+            float(self.resolver.last_belief_summary().get("confidence", 1.0))
+            if hasattr(self.resolver, "last_belief_summary")
+            else 1.0
         )
+        is_noisy = bool(getattr(self.sensor, "is_noisy", False))
         walls_to_link = ded.walls if ded.walls else (make_wall("visibility", ""),)
+        if is_noisy and k_max is not None:
+            if (
+                len(old_view.visible) == k_max
+                and len(canon_view.visible) == k_max
+                and len(old_view.visible ^ canon_view.visible) == 2
+                and prev_visual is not None
+            ):
+                left_id = next(iter(old_view.visible - canon_view.visible))
+                kept_ids = old_view.visible & canon_view.visible
+                d_left = prev_visual.get(left_id)
+                kept_depths = [d.depth for oid in kept_ids if (d := prev_visual.get(oid)) is not None]
+                if d_left is not None and kept_depths:
+                    near_boundary = (
+                        min(d_left.margin_left, d_left.margin_right) <= 0.22
+                        or d_left.margin_near <= 0.35
+                        or d_left.margin_far <= 0.35
+                    )
+                    is_farthest = d_left.depth >= max(kept_depths) - 0.35
+                    if (not near_boundary) and (not is_farthest):
+                        self.current_view = canon_view
+                        self.current_node = new_node
+                        return True
         for w in walls_to_link:
-            self.graph.link(old_node, new_node, w, kind, sign=sign, category=ded.edge_category)
+            self.graph.link(
+                old_node,
+                new_node,
+                w,
+                kind,
+                sign=sign,
+                category=ded.edge_category,
+                confidence=(conf if is_noisy else None),
+            )
         evt = Event(
             trace_index=len(self.trace),
             wall=walls_to_link[0],
@@ -142,8 +228,10 @@ class SemanticAgent:
             violations=ded.violations,
         )
         self.events.append(evt)
-        self.current_view = z_new
+        self.current_view = canon_view
         self.current_node = new_node
+        if hasattr(self.graph, "record_visual_signature"):
+            self.graph.record_visual_signature(old_node, new_node, prev_visual, cmd, kind, sign=sign)
         if self.on_event is not None:
             self.on_event(evt, prev_pose, new_pose)
         return True
@@ -155,26 +243,93 @@ class SemanticAgent:
         kind: str,
         sign: int,
         depth: int = 0,
+        *,
+        skip_multiwall_link: bool = False,
+        allow_physical_retry: bool = True,
     ) -> tuple[bool, bool]:
-        """Execute one primitive step, bisecting in simulation when >1 wall flips without collision.
-
-        Returns (event_occurred, collided).
-        """
-        old_pose = self.env.get_pose()
-        new_pose, collided = self.env.step_velocity(cmd, dt)
+        """Execute one primitive step; bisect in oracle mode or micro-reverse physically in local mode."""
+        old_pose = self.get_pose()
+        old_view = self.current_view
+        prev_visual = self.last_visual
+        _env_pose, collided = self.env.step_velocity(cmd, dt)
         if collided:
             self.collision_count += 1
+        if hasattr(self.sensor, "set_motion_kind"):
+            self.sensor.set_motion_kind(kind)
         z_new = self.sensor.observe(self.env)
+        is_noisy = bool(getattr(self.sensor, "is_noisy", False))
+        if z_new != old_view:
+            k_max = getattr(self.sensor, "max_visible_objects", None)
+            ded = deduce_walls(old_view, z_new, kind, sign=sign, max_visible_objects=k_max)
+            if (not collided) and (not is_noisy) and len(ded.walls) > 1:
+                if self._allow_bisect and depth < 10:
+                    self.pose_provider.reset(old_pose)
+                    h1, c1 = self._step_primitive_atomic(cmd, 0.5 * dt, kind, sign, depth + 1)
+                    h2, c2 = self._step_primitive_atomic(cmd, 0.5 * dt, kind, sign, depth + 1)
+                    return (h1 or h2, c1 or c2)
+                if (not self._allow_bisect) and allow_physical_retry:
+                    # Physical (non-teleport!) reverse and 4x fine forward traversal across thin cell
+                    rev_cmd = VelocityCmd(-cmd.vx, -cmd.vy, -cmd.omega)
+                    _rev_p, rev_col = self.env.step_velocity(rev_cmd, dt)
+                    if not rev_col:
+                        sub_dt = 0.25 * dt
+                        hit_any = False
+                        col_any = False
+                        for _sub in range(4):
+                            h_s, c_s = self._step_primitive_atomic(
+                                cmd,
+                                sub_dt,
+                                kind,
+                                sign,
+                                depth + 1,
+                                skip_multiwall_link=True,
+                                allow_physical_retry=False,
+                            )
+                            hit_any = hit_any or h_s
+                            col_any = col_any or c_s
+                            if c_s:
+                                break
+                        return (hit_any, col_any)
+
+        new_pose = self.pose_provider.update(cmd, dt, collided=collided)
         hit = False
-        if z_new != self.current_view:
-            ded = deduce_walls(self.current_view, z_new, kind, sign=sign)
-            if (not collided) and len(ded.walls) > 1 and depth < 10:
-                # Bisect exact motion step cleanly (works for both 2D and Panda3D)
-                self.env.set_pose(old_pose)
-                h1, c1 = self._step_primitive_atomic(cmd, 0.5 * dt, kind, sign, depth + 1)
-                h2, c2 = self._step_primitive_atomic(cmd, 0.5 * dt, kind, sign, depth + 1)
-                return (h1 or h2, c1 or c2)
-            hit = self._record_transition(z_new, new_pose, kind, sign, old_pose=old_pose)
+        if getattr(self.resolver, "is_recursive_bayes", False):
+            ds = math.hypot(new_pose.x - old_pose.x, new_pose.y - old_pose.y)
+            dth = math.atan2(math.sin(new_pose.theta - old_pose.theta), math.cos(new_pose.theta - old_pose.theta))
+            new_node = self.resolver.resolve(
+                z_new,
+                self.graph,
+                current_node=self.current_node,
+                pose_hint=new_pose,
+                motion_kind=kind,
+                sign=sign,
+                delta_s=ds,
+                delta_theta=dth,
+                obs_seq=getattr(self.sensor, "observation_seq", None),
+            )
+            if new_node != self.current_node:
+                hit = self._record_transition(
+                    z_new,
+                    new_pose,
+                    kind,
+                    sign,
+                    old_pose=old_pose,
+                    skip_multiwall_link=(skip_multiwall_link or (not self._allow_bisect) or is_noisy),
+                    resolved_node=new_node,
+                    prev_visual=prev_visual,
+                    cmd=cmd,
+                )
+        elif z_new != self.current_view:
+            hit = self._record_transition(
+                z_new,
+                new_pose,
+                kind,
+                sign,
+                old_pose=old_pose,
+                skip_multiwall_link=(skip_multiwall_link or (not self._allow_bisect) or is_noisy),
+                prev_visual=prev_visual,
+                cmd=cmd,
+            )
 
         self.trace.append(TraceEntry(pose=new_pose, kind=kind, node=self.current_node, collided=collided))
         self._emit_telemetry(kind, collided, None, None)
@@ -197,7 +352,8 @@ class SemanticAgent:
         return executed
 
     def translate(self, dist: float, until_event: bool = False) -> float:
-        """Translate along body +X axis by `dist` meters. Collision-guarded; returns actual distance."""
+        """Translate along body +X axis by `dist` meters. Range/collision-guarded; returns actual distance."""
+        self.last_proximity_stop = False
         if abs(dist) < 1e-12:
             return 0.0
         n = max(1, int(math.ceil(abs(dist) / self.trans_resolution)))
@@ -205,10 +361,23 @@ class SemanticAgent:
         sign = 1 if ds > 0.0 else -1
         cmd = VelocityCmd(ds, 0.0, 0.0)
         executed = 0.0
+        corridor_hw = float(self.env.robot_radius) + 0.12
+        stop_clr = float(self.env.robot_radius) + self.proximity_stop_margin
         for _ in range(n):
-            p_before = self.env.get_pose()
+            if self.range_sensor is not None:
+                avail = scan_direction_safe_distance(
+                    self.range_sensor.scan(),
+                    sign_x=float(sign),
+                    max_dist=abs(ds) + 0.05,
+                    corridor_half_width=corridor_hw,
+                    stop_clearance=stop_clr,
+                )
+                if avail < abs(ds) - 1e-6:
+                    self.last_proximity_stop = True
+                    break
+            p_before = self.get_pose()
             hit, collided = self._step_primitive_atomic(cmd, 1.0, "trans", sign)
-            p_after = self.env.get_pose()
+            p_after = self.get_pose()
             step_disp = math.hypot(p_after.x - p_before.x, p_after.y - p_before.y)
             executed += sign * step_disp
             if collided:
@@ -225,21 +394,64 @@ class SemanticAgent:
         sign: int,
         depth: int = 0,
     ) -> tuple[Pose2D, bool, bool]:
-        """Execute one coupled physical step, bisecting if >1 wall flips without collision."""
-        old_pose = self.env.get_pose()
-        new_pose, collided = self.env.step_velocity(cmd, dt)
+        """Execute one coupled physical step, bisecting only in legacy oracle mode."""
+        old_pose = self.get_pose()
+        prev_visual = self.last_visual
+        _env_pose, collided = self.env.step_velocity(cmd, dt)
         if collided:
             self.collision_count += 1
+        if hasattr(self.sensor, "set_motion_kind"):
+            self.sensor.set_motion_kind(kind)
         z_new = self.sensor.observe(self.env)
-        hit = False
-        if z_new != self.current_view:
-            ded = deduce_walls(self.current_view, z_new, kind, sign=sign)
+        if self._allow_bisect and (not getattr(self.sensor, "is_noisy", False)) and z_new != self.current_view:
+            k_max = getattr(self.sensor, "max_visible_objects", None)
+            ded = deduce_walls(self.current_view, z_new, kind, sign=sign, max_visible_objects=k_max)
             if (not collided) and len(ded.walls) > 1 and depth < 4:
-                self.env.set_pose(old_pose)
+                self.pose_provider.reset(old_pose)
                 _p1, h1, c1 = self._step_control_atomic(cmd, 0.5 * dt, kind, sign, depth + 1)
                 p2, h2, c2 = self._step_control_atomic(cmd, 0.5 * dt, kind, sign, depth + 1)
                 return (p2, h1 or h2, c1 or c2)
-            hit = self._record_transition(z_new, new_pose, kind, sign, old_pose=old_pose)
+
+        new_pose = self.pose_provider.update(cmd, dt, collided=collided)
+        hit = False
+        is_noisy = bool(getattr(self.sensor, "is_noisy", False))
+        if getattr(self.resolver, "is_recursive_bayes", False):
+            ds = math.hypot(new_pose.x - old_pose.x, new_pose.y - old_pose.y)
+            dth = math.atan2(math.sin(new_pose.theta - old_pose.theta), math.cos(new_pose.theta - old_pose.theta))
+            new_node = self.resolver.resolve(
+                z_new,
+                self.graph,
+                current_node=self.current_node,
+                pose_hint=new_pose,
+                motion_kind=kind,
+                sign=sign,
+                delta_s=ds,
+                delta_theta=dth,
+                obs_seq=getattr(self.sensor, "observation_seq", None),
+            )
+            if new_node != self.current_node:
+                hit = self._record_transition(
+                    z_new,
+                    new_pose,
+                    kind,
+                    sign,
+                    old_pose=old_pose,
+                    skip_multiwall_link=((not self._allow_bisect) or is_noisy),
+                    resolved_node=new_node,
+                    prev_visual=prev_visual,
+                    cmd=cmd,
+                )
+        elif z_new != self.current_view:
+            hit = self._record_transition(
+                z_new,
+                new_pose,
+                kind,
+                sign,
+                old_pose=old_pose,
+                skip_multiwall_link=((not self._allow_bisect) or is_noisy),
+                prev_visual=prev_visual,
+                cmd=cmd,
+            )
         return (new_pose, hit, collided)
 
     def step_control(
@@ -250,11 +462,16 @@ class SemanticAgent:
         min_clearance: Optional[float] = None,
     ) -> tuple[bool, bool]:
         """Execute one coupled closed-loop control tick without phantom split-step exits."""
+        if getattr(self.sensor, "is_noisy", False) and getattr(self.resolver, "is_uncertain", False):
+            cmd = VelocityCmd(0.42 * cmd.vx, 0.42 * cmd.vy, 0.50 * cmd.omega)
         has_trans = abs(cmd.vx) > 1e-9 or abs(cmd.vy) > 1e-9
         has_rot = abs(cmd.omega) > 1e-9
         if (not has_trans) and has_rot:
             kind = "rot"
             sign = 1 if cmd.omega >= 0.0 else -1
+        elif has_trans and has_rot:
+            kind = "holonomic"
+            sign = 1 if cmd.vx >= 0.0 else -1
         else:
             kind = "trans"
             sign = 1 if cmd.vx >= 0.0 else -1

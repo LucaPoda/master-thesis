@@ -1,0 +1,116 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{microtype}
+\usepackage[round,authoryear]{natbib}
+\usepackage[colorlinks=true,linkcolor=NavyBlue,citecolor=TealAccent,urlcolor=NavyBlue]{hyperref}
+
+\graphicspath{{figures/}}
+
+% Unified academic palette matching generated figures
+\definecolor{NavyBlue}{HTML}{1B365D}
+\definecolor{TealAccent}{HTML}{007A87}
+\definecolor{CrimsonAlert}{HTML}{C8102E}
+\definecolor{EmeraldSafe}{HTML}{16803C}
+\definecolor{AmberHyp}{HTML}{D97706}
+\definecolor{SlateText}{HTML}{475569}
+
+% Clean caption styling
+\captionsetup{
+  font=small,
+  labelfont={bf,color=NavyBlue},
+  margin=6pt
+}
+
+% Epistemological status badges (transparently separating theory, adaptation, hypothesis)
+\newcommand{\litbadge}{\textcolor{NavyBlue}{\textbf{\textsf{[A: Established Literature]}}}}
+\newcommand{\adaptbadge}{\textcolor{TealAccent}{\textbf{\textsf{[B: Semantic States Adaptation]}}}}
+\newcommand{\thesisbadge}{\textcolor{CrimsonAlert}{\textbf{\textsf{[C: Thesis Hypothesis / Extension]}}}}
+
+% Theorem-like environments
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{hypothesis}{Hypothesis}
+
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% Convenient notation macros
+\newcommand{\SE}{\mathrm{SE}(2)}
+\newcommand{\Sim}{\mathrm{Sim}^{+}(2)}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\cV}{\mathcal{V}}
+\newcommand{\cR}{\mathcal{R}}
+\newcommand{\cH}{\mathcal{H}}
+\newcommand{\cC}{\mathcal{C}}
+\newcommand{\cO}{\mathcal{O}}
+\newcommand{\cS}{\mathcal{S}}
+\newcommand{\cA}{\mathcal{A}}
+\newcommand{\cE}{\mathcal{E}}
+\newcommand{\cF}{\mathcal{F}}
+\newcommand{\cZ}{\mathcal{Z}}
+\newcommand{\Ent}{\mathbb{H}}
+\newcommand{\Exp}{\mathbb{E}}
+\newcommand{\IG}{\mathrm{IG}}
+\newcommand{\EIG}{\mathrm{EIG}}
+\newcommand{\Cost}{\mathrm{Cost}}
+\newcommand{\sgn}{\operatorname{sgn}}
+\newcommand{\conv}{\operatorname{conv}}
+\newcommand{\intset}{\operatorname{int}}
+
+\title{\textbf{\color{NavyBlue}QSR-Guided Inference and Active Information-Seeking Exploration for \emph{Semantic States}}\\[0.45em]
+\large Theoretical Foundations, Mathematical Formalization, Algorithm Design,\\and Validation Protocol for Metric-Free Scene-Graph SLAM}
+
+\author{Master's Thesis Technical Report (Pre-Implementation Design)\\
+\small IDRA Lab -- Department of Information Engineering and Computer Science (DISI), University of Trento\\
+\small Research Framework: \emph{Semantic States} (Advisor: Prof.\ Luigi Palopoli)}
+
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\emph{Semantic States} replaces continuous metric maps in robot SLAM with a discrete graph of qualitative egocentric observations over pose space $\SE = \R^2 \times S^1$. While exact baseline simulations confirm that autonomous metric-free exploration can map environments with zero collisions and near-complete spatial coverage, empirical benchmarks reveal a fundamental \emph{physical-time bottleneck}: exhaustive traversal of the arrangement requires $16$--$24\,\mathrm{min}$ of real-time execution for just $3$ landmarks and exceeds $1\,\mathrm{h}$ for $6$ landmarks, far beyond practical laboratory budgets.
+
+This technical report formalizes the mathematical foundations for replacing blind, exhaustive frontier exploration with \emph{Qualitative Spatial Reasoning (QSR)-guided inference and active information-seeking exploration}. First, we review the geometry of the \emph{Semantic States} model, including the base-plus-fiber structure of $\SE$, analytical signed wall barriers, smooth \emph{soft-min}/\emph{soft-max} potentials, and the transition to purely egocentric control without persistent landmark centroids. Second, we identify the exact combinatorial-geometry structures underlying the two egocentric relations: \texttt{left\_of} induces a chirotope / order-type line arrangement $\cA_L(P)$, while \texttt{in\_front\_of} induces a planar section of the braid arrangement (the overlay of all order-$k$ Voronoi diagrams and a subgraph of the permutahedron) $\cA_F(P)$. Their joint intersection $\cA_{LF}(P)$ compresses the super-exponential syntactic space $(n!)^2$ down to $\Theta(n^4)$ planar cells and $O(n^5)$ states in $\SE$ (eliminating over $99.9\%$ of syntactic combinations by $n=6$). Third, we formalize a \emph{Two-Level inference architecture} separating scale-invariant Euclidean realizability constraints (\texttt{V1--V5}, including three proved cross-relation theorems coupling \texttt{left\_of} and \texttt{in\_front\_of}) from physical room constraints ($d_{\min}, r_{\min}, r_{\max}$, obstacles, and the Nyquist spatial threshold), yielding a five-class state taxonomy (\emph{confirmed}, \emph{inferred certain}, \emph{hypothetical}, \emph{impossible}, and \emph{physically blocked}). Fourth, we formulate active probing as cost-normalized information maximization ($U(e) = w_{\mathrm{L2}}(e)\,\IG / \Cost$), pair local QCN constraint propagation ($O(n^4)$) with a Sequential Monte Carlo hypothesis committee in shape space $\cC_n = \R^{2n-4}$ for scalability, and extend the deterministic Version Space to a Bayesian belief filter with asymmetric likelihoods ($\epsilon_L \ll \epsilon_F$) and BALD epistemic-gain scoring under realistic VLM/YOLOE noise. Finally, we specify modular Phase-4 pseudocode compatible with the hexagonal \texttt{src/v3/} architecture, integrate stratified salience without hard \texttt{Top-K} cuts and minimal navigable backbones, discuss six candid real-world limitations (including a future \texttt{v3.2} temporal-stereo / motion-parallax perception upgrade), and define a two-stage experimental validation protocol.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+\input{sections/01_introduction_and_motivation}
+\input{sections/02_semantic_states_and_fibers}
+\input{sections/03_analytical_walls_and_gradients}
+\input{sections/04_limits_of_uninformed_exploration}
+\input{sections/05_qsr_combinatorial_geometry}
+\input{sections/06_unvisited_state_inference}
+\input{sections/07_active_information_seeking}
+\input{sections/08_phase4_algorithm_and_protocol}
+\input{sections/09_research_strands_and_bibliography}
+
+\nocite{*}
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

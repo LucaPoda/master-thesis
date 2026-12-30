@@ -18,11 +18,15 @@ from v3.explorers_advanced import (
     TopometricNBVExplorer,
     UnexploredPortExplorer,
 )
-from v3.graph import StateGraph
+from v3.explorers_egocentric import EgocentricFrontierExplorer
+from v3.filtering import BayesianStateResolver, FilteredQualitativeSensor
+from v3.graph import ExactViewResolver, StateGraph
 from v3.gt_graph import GTStateGraph, build_reachable_gt_graph
+from v3.image_controller import EgocentricImageController
 from v3.scenarios import generate_2d_scenario
 from v3.se2_cells import SE2CellModel
-from v3.sensors.oracle import segment_intersects_aabb_3d
+from v3.sensors.noisy import NoisyQualitativeSensor
+from v3.sensors.oracle import OracleQualitativeSensor, segment_intersects_aabb_3d
 from v3.types import (
     IN_FRONT_OF,
     LEFT_OF,
@@ -50,6 +54,12 @@ class RunSpec:
     controller: str = "clf_cbf"
     kinematics: str = "holonomic"
     occlusion_3d: bool = False
+    pose_source: str = "oracle"
+    geometry_source: str = "oracle"
+    odom_profile: str = "zero"
+    noise_profile: str = "none"
+    filter_mode: str = "none"
+    max_visible_objects: Optional[int] = None
     nav_mode: str = "chained"
     nav_k: int = 4
     nav_pairs: list[tuple[str, str]] = field(default_factory=list)
@@ -63,6 +73,13 @@ class RunSpec:
             n_obj = 3
         layout = self.layout if self.layout in ("default", "random", "touching_cluster") else "default"
         kin = "diff_drive" if self.kinematics == "diff_drive" else "holonomic"
+        pose_src = "odom" if self.pose_source == "odom" else "oracle"
+        geo_src = "egocentric_image" if self.geometry_source == "egocentric_image" else "oracle"
+        odom_prof = self.odom_profile if self.odom_profile in ("zero", "realistic", "stress") else "zero"
+        noise_prof = self.noise_profile if self.noise_profile in ("none", "layer1_cv", "layer2_vlm") else "none"
+        filt_mode = self.filter_mode if self.filter_mode in ("none", "hysteresis", "full_hmm") else "none"
+        k_raw = self.max_visible_objects
+        k_max = max(2, int(k_raw)) if (k_raw is not None and int(k_raw) > 0) else None
         nav_mode = self.nav_mode if self.nav_mode in ("chained", "explicit", "all_pairs", "none") else "chained"
         return RunSpec(
             backend=backend,
@@ -74,6 +91,12 @@ class RunSpec:
             controller=str(self.controller),
             kinematics=kin,
             occlusion_3d=bool(self.occlusion_3d and backend == "panda3d"),
+            pose_source=pose_src,
+            geometry_source=geo_src,
+            odom_profile=odom_prof,
+            noise_profile=noise_prof,
+            filter_mode=filt_mode,
+            max_visible_objects=k_max,
             nav_mode=nav_mode,
             nav_k=max(0, int(self.nav_k)),
             nav_pairs=list(self.nav_pairs),
@@ -93,6 +116,12 @@ class RunSpec:
             "controller": ns.controller,
             "kinematics": ns.kinematics,
             "occlusion_3d": ns.occlusion_3d,
+            "pose_source": ns.pose_source,
+            "geometry_source": ns.geometry_source,
+            "odom_profile": ns.odom_profile,
+            "noise_profile": ns.noise_profile,
+            "filter_mode": ns.filter_mode,
+            "max_visible_objects": ns.max_visible_objects,
             "nav_mode": ns.nav_mode,
             "nav_k": ns.nav_k,
             "nav_pairs": [[a, b] for a, b in ns.nav_pairs],
@@ -305,11 +334,16 @@ def serialize_gt_ghost(
     }
 
 
-def serialize_world(env: Any, gt_ghost: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+def serialize_world(
+    env: Any,
+    gt_ghost: Optional[Mapping[str, Any]] = None,
+    start_pose: Optional[Pose2D] = None,
+) -> dict[str, Any]:
     bounds = env.get_room_bounds()
     sc = env.get_sensor_config()
     objects = dict(env.get_object_positions())
     obstacles = tuple(env.get_obstacles())
+    sp = start_pose if start_pose is not None else (env.get_pose() if hasattr(env, "get_pose") else None)
     out: dict[str, Any] = {
         "room_bounds": (
             None
@@ -325,6 +359,7 @@ def serialize_world(env: Any, gt_ghost: Optional[Mapping[str, Any]] = None) -> d
         "objects": {k: [float(v[0]), float(v[1])] for k, v in objects.items()},
         "sensor_config": {"r_min": float(sc.r_min), "r_max": float(sc.r_max), "alpha": float(sc.alpha)},
         "robot_radius": float(env.robot_radius),
+        "start_world_pose": None if sp is None else [round(float(sp.x), 4), round(float(sp.y), 4), round(float(sp.theta), 4)],
     }
     if gt_ghost is not None:
         out["gt_ghost"] = dict(gt_ghost)
@@ -413,7 +448,7 @@ def make_grid_occlusion_fn(env: Any, occlusion_3d: bool) -> Optional[Callable[[n
 # ------------------------------------------------------------------ Shared thread-safe LRU GT Cache
 
 
-GTKey = tuple[str, int, str, int, bool]
+GTKey = tuple[str, int, str, int, bool, Optional[int]]
 
 
 class SharedGTCache:
@@ -502,10 +537,26 @@ def build_explorer(
     env: Any,
     *,
     n_objects: int = 2,
+    kinematics: str = "holonomic",
+    dt: Optional[float] = None,
+    range_sensor: Optional[Any] = None,
     on_reasoning: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> Any:
     """Instantiate any registered v3 explorer strategy."""
     r_min, r_max, alpha = sensor_config.r_min, sensor_config.r_max, sensor_config.alpha
+    if explorer_name == "egocentric_frontier":
+        cfg = load_v3_config()
+        return EgocentricFrontierExplorer(
+            sensor_config=sensor_config,
+            kinematics=("diff_drive" if kinematics == "diff_drive" else "holonomic"),
+            dt=float(cfg.sensor.dt if dt is None else dt),
+            range_sensor=range_sensor,
+            v_max=cfg.controllers.v_max,
+            omega_max=cfg.controllers.omega_max,
+            robot_radius=float(getattr(env, "robot_radius", cfg.sensor.robot_radius)),
+            safety_margin=cfg.controllers.safety_margin,
+            on_reasoning=on_reasoning,
+        )
     if explorer_name == "sweep_probe":
         objs = env.get_object_positions()
         cx = sum(p[0] for p in objs.values()) / max(len(objs), 1)
@@ -546,11 +597,29 @@ def build_controller(
     sensor_config: ConeSensorConfig,
     robot_radius: Optional[float] = None,
     cfg: Optional[V3Config] = None,
+    *,
+    range_sensor: Optional[Any] = None,
+    geometry_source: str = "oracle",
+    sensor: Optional[Any] = None,
 ) -> Any:
-    """Instantiate CLFCBFCellController or FaceTargetedFunnel using global YAML defaults."""
+    """Instantiate EgocentricImageController, CLFCBFCellController, or FaceTargetedFunnel."""
     c = load_v3_config() if cfg is None else cfg
     cc = c.controllers
     rr = float(c.sensor.robot_radius if robot_radius is None else robot_radius)
+    kin: KinematicsMode = "diff_drive" if kinematics == "diff_drive" else "holonomic"
+    if geometry_source == "egocentric_image":
+        return EgocentricImageController(
+            sensor_config,
+            kinematics=kin,
+            range_sensor=range_sensor,
+            sensor=sensor,
+            v_max=cc.v_max,
+            omega_max=cc.omega_max,
+            robot_radius=rr,
+            safety_margin=cc.safety_margin,
+            clf_rate=cc.clf_rate,
+            cbf_obs_gamma=cc.cbf_rate,
+        )
     cm = SE2CellModel(
         sensor_config,
         beta=cc.beta,
@@ -567,8 +636,8 @@ def build_controller(
             vortex_gain=cc.vortex_gain,
             robot_radius=rr,
             safety_margin=cc.safety_margin,
+            range_sensor=range_sensor,
         )
-    kin: KinematicsMode = "diff_drive" if kinematics == "diff_drive" else "holonomic"
     return CLFCBFCellController(
         cm,
         kinematics=kin,
@@ -579,7 +648,51 @@ def build_controller(
         safety_margin=cc.safety_margin,
         clf_rate=cc.clf_rate,
         cbf_obs_gamma=cc.cbf_rate,
+        range_sensor=range_sensor,
     )
+
+
+def build_perception_stack(
+    env: Any,
+    spec: RunSpec,
+    cfg: Optional[V3Config] = None,
+) -> tuple[Any, Any]:
+    """Build (QualitativeSensor, StateResolver) according to spec.noise_profile & spec.filter_mode."""
+    vcfg = load_v3_config() if cfg is None else cfg
+    ns = spec.normalized()
+    occ_3d = bool(ns.occlusion_3d and ns.backend == "panda3d")
+    if ns.noise_profile != "none":
+        prof = vcfg.perception.get_profile(ns.noise_profile)
+        sensor: Any = NoisyQualitativeSensor(
+            env,
+            prof,
+            occlusion_3d=occ_3d,
+            seed=ns.seed,
+            max_visible_objects=ns.max_visible_objects,
+        )
+    else:
+        sensor = OracleQualitativeSensor(
+            env,
+            occlusion_3d=occ_3d,
+            max_visible_objects=ns.max_visible_objects,
+        )
+
+    if ns.filter_mode in ("hysteresis", "full_hmm"):
+        sensor = FilteredQualitativeSensor(
+            sensor,
+            cfg=vcfg.perception.filtering,
+            filter_mode=ns.filter_mode,
+        )
+
+    if ns.filter_mode == "full_hmm":
+        resolver: Any = BayesianStateResolver(
+            cfg=vcfg.perception.filtering.hmm,
+            enable_r1_r3_gating=vcfg.perception.filtering.r1_r3_motion_gating,
+        )
+    else:
+        resolver = ExactViewResolver()
+
+    return sensor, resolver
 
 
 def build_gt_for_env(
@@ -591,7 +704,7 @@ def build_gt_for_env(
 ) -> tuple[GTStateGraph, dict[str, Any]]:
     """Compute or fetch cached GTStateGraph + serialized ghost overlay for any environment."""
     ns = spec.normalized()
-    key: GTKey = (ns.backend, ns.n_objects, ns.layout, ns.seed, ns.occlusion_3d)
+    key: GTKey = (ns.backend, ns.n_objects, ns.layout, ns.seed, ns.occlusion_3d, ns.max_visible_objects)
     cache = get_shared_gt_cache() if gt_cache is None else gt_cache
     hit = cache.get(key)
     if hit is not None:
@@ -625,6 +738,7 @@ def build_gt_for_env(
             min_component_voxels=2 if ns.n_objects >= 4 else 25,
             min_face_voxels=1 if ns.n_objects >= 4 else 8,
             method="grid",
+            max_visible_objects=ns.max_visible_objects,
         )
     else:
         gt = build_reachable_gt_graph(
@@ -636,6 +750,7 @@ def build_gt_for_env(
             robot_radius=robot_r,
             square_box_clearance=square_box_clearance,
             method="exact",
+            max_visible_objects=ns.max_visible_objects,
         )
     ghost = serialize_gt_ghost(gt)
     cache.put(key, (gt, ghost))

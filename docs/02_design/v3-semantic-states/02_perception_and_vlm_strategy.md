@@ -81,3 +81,20 @@ Se in una fase successiva si rilassano le assunzioni (movimenti rapidi + VLM pes
 * **C2 (Edge Zero-VLM):** `YOLOE + Depth-Anything-V2-Small` (relazioni puramente geometriche ad alta frequenza).
 * **C3 (Edge Target VLM):** `Qwen3-VL-2B` o `FastVLM-1.5B` (4-bit).
 * **C4 (Upper-Bound VLM):** `Qwen2.5-VL-7B` / `Qwen3-VL-8B` (valuta quanto un modello grande migliori davvero rispetto a un 2B su task topologici).
+
+---
+
+## 5. Idea Futura: Stima di Profondità Relativa via Parallasse da Movimento (Stereo Temporale)
+
+Per ridurre alla radice la debolezza strutturale della percezione monoculare sulla relazione `in_front_of` ($\tau_{ab}$), quando si integrerà il layer percettivo reale (`v3.2`) è prevista una tecnica di **stereo temporale / *motion parallax*** che simula una camera stereo sfruttando lo spostamento del robot stesso:
+
+* **Principio (scena statica, 2 osservazioni ravvicinate):** dati due frame consecutivi separati da uno spostamento noto tramite odometria locale a breve termine $(\Delta x, \Delta y, \Delta\theta)$, dopo aver compensato la rotazione $\Delta\theta$ si confrontano i bearing $(\varphi_i^{(1)}, \varphi_i^{(2)})$ di ciascun oggetto rilevato da `YOLOE`/VLM. A parità di componente laterale dello spostamento $\Delta s \sin\psi_i$, gli oggetti più vicini subiscono uno spostamento angolare maggiore nell'immagine ($\Delta\varphi_i \propto \frac{\Delta s \sin\psi_i}{\rho_i}$), permettendo di ordinare chi è davanti a chi (o di triangolare una stima locale $\hat{\rho}_i$).
+* **Coerenza con il paradigma *metric-free*:** la stima $\hat{\rho}_i$ (e l'eventuale triangolazione dei due raggi) è **puramente effimera**: vive solo il tempo necessario a produrre il segno qualitativo `in_front_of` ($\tau_{ab}$) nel layer percettivo e viene immediatamente scartata. Non introduce **zero centroidi persistenti** né SLAM metrico globale nel runtime di navigazione.
+* **Benefici diretti per QSR e filtro bayesiano:**
+  * abbatte il tasso di flip $\epsilon_F$ e la banda d'incertezza $\Delta_F$ del muro `in_front_of`, avvicinando la sua affidabilità a quella di `left_of`;
+  * riduce drasticamente gli **errori sistematici correlati** tipici della profondità monoculare/VLM (es. confondere un oggetto piccolo vicino con uno grande lontano);
+  * può essere raccolta **gratis** durante le traslazioni del *Fast Tour*, oppure invocata come micro-manovra attiva (*"peek" laterale* di `20–40 cm`) solo quando una coppia relazionale risulta ambigua.
+* **Tre vincoli operativi per il robot reale:**
+  1. **Componente trasversale obbligatoria:** rotazioni pure sul posto e traslazioni esattamente lungo la linea di vista producono parallasse nulla (serve un piccolo arco o spostamento con componente laterale rispetto agli oggetti).
+  2. **Baseline minima vs jitter dei box / drift:** con spostamenti di `3–5 cm` la parallasse è sommersa dal rumore dei bounding box di `YOLOE`; una baseline di circa **`20–40 cm`** su una finestra di **`0.5–1.5 s`** massimizza il rapporto segnale/rumore mantenendo trascurabile la deriva odometrica locale.
+  3. **Data association tra i due frame:** richiede corrispondenza certa dell'identità dell'oggetto tra $t_1$ e $t_2$ (immediata con classi uniche in Fase 1; gestita dai `local_track_id` di `BoT-SORT` con istanze duplicate).

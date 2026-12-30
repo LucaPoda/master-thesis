@@ -86,6 +86,18 @@ class GraphComparisonReport:
     missing_nodes_area_share: float = 0.0
     missing_nodes_volume_share: float = 0.0
     missing_edges_measure_share: float = 0.0
+    sig_min_area_m2: float = 0.15
+    sig_min_volume_m2rad: float = 0.05
+    sig_gt_nodes: int = 0
+    sig_nodes_found: int = 0
+    sig_node_recall: float = 1.0
+    sig_node_f1: float = 1.0
+    sig_gt_edges: int = 0
+    sig_edges_found: int = 0
+    sig_edge_recall: float = 1.0
+    sig_edge_f1: float = 1.0
+    sig_vis_edge_recall: float = 1.0
+    sig_rel_edge_recall: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -125,6 +137,18 @@ class GraphComparisonReport:
             "missing_nodes_area_share": self.missing_nodes_area_share,
             "missing_nodes_volume_share": self.missing_nodes_volume_share,
             "missing_edges_measure_share": self.missing_edges_measure_share,
+            "sig_min_area_m2": self.sig_min_area_m2,
+            "sig_min_volume_m2rad": self.sig_min_volume_m2rad,
+            "sig_gt_nodes": self.sig_gt_nodes,
+            "sig_nodes_found": self.sig_nodes_found,
+            "sig_node_recall": self.sig_node_recall,
+            "sig_node_f1": self.sig_node_f1,
+            "sig_gt_edges": self.sig_gt_edges,
+            "sig_edges_found": self.sig_edges_found,
+            "sig_edge_recall": self.sig_edge_recall,
+            "sig_edge_f1": self.sig_edge_f1,
+            "sig_vis_edge_recall": self.sig_vis_edge_recall,
+            "sig_rel_edge_recall": self.sig_rel_edge_recall,
         }
 
 
@@ -175,6 +199,7 @@ def build_reachable_gt_graph(
     robot_radius: float = 0.0,
     square_box_clearance: bool = False,
     method: Literal["auto", "exact", "grid"] = "auto",
+    max_visible_objects: Optional[int] = None,
 ) -> GTStateGraph:
     """Compute the Reachable Free-Space GT State Graph.
 
@@ -200,6 +225,7 @@ def build_reachable_gt_graph(
             robot_radius=robot_radius,
             square_box_clearance=square_box_clearance,
             tighten_bounds=tighten_bounds,
+            max_visible_objects=max_visible_objects,
         )
 
     ids = sorted(objects.keys())
@@ -281,6 +307,7 @@ def build_reachable_gt_graph(
 
     dx_list = []
     dy_list = []
+    rho_list = []
     in_range_list = []
     for obj_id in ids:
         px, py = objects[obj_id]
@@ -292,7 +319,11 @@ def build_reachable_gt_graph(
             ok_r = ok_r & np.asarray(occlusion_fn(X, Y, obj_id), dtype=bool)
         dx_list.append(dx)
         dy_list.append(dy)
+        rho_list.append(rho)
         in_range_list.append(ok_r)
+
+    k_max = max_visible_objects if (max_visible_objects is not None and max_visible_objects > 0) else None
+    rho_stack = np.stack(rho_list, axis=0) if (k_max is not None and n_obj > k_max) else None
 
     sin_a = math.sin(sensor_config.alpha)
     cos_a = math.cos(sensor_config.alpha)
@@ -327,7 +358,16 @@ def build_reachable_gt_graph(
                 else:
                     ok = in_range_list[i] & (np.abs(np.arctan2(yb, xb)) <= sensor_config.alpha)
             vis_masks.append(ok)
-            vis_lo |= ok.astype(np.uint64) << np.uint64(i)
+        if rho_stack is not None and k_max is not None:
+            masked_rho = np.where(np.stack(vis_masks, axis=0), rho_stack, np.inf)
+            order_idx = np.argsort(masked_rho, axis=0)
+            keep_mask = np.zeros_like(masked_rho, dtype=bool)
+            for rank_i in range(k_max):
+                sel = order_idx[rank_i]
+                np.put_along_axis(keep_mask, sel[None, :, :], True, axis=0)
+            vis_masks = [vis_masks[i] & keep_mask[i] for i in range(n_obj)]
+        for i in range(n_obj):
+            vis_lo |= vis_masks[i].astype(np.uint64) << np.uint64(i)
 
         code_lo = vis_lo.copy()
         code_hi = np.zeros((n_xy, n_xy), dtype=np.uint64)
@@ -507,7 +547,7 @@ def build_reachable_gt_graph(
         u, v = cid_to_nid[p], cid_to_nid[q]
         zu, zv = graph.view_of(u), graph.view_of(v)
         # Filter corner/diagonal grid contacts that flip >1 wall simultaneously when not occluded
-        ded = deduce_walls(zu, zv, "trans", sign=0)
+        ded = deduce_walls(zu, zv, "trans", sign=0, max_visible_objects=k_max)
         if occlusion_fn is None and len(ded.walls) != 1:
             continue
         w = ded.walls[0] if ded.walls else None
@@ -566,6 +606,10 @@ def compare_state_graphs(
     gt: StateGraph | GTStateGraph,
     recon: StateGraph,
     gt_meta: Optional[GTStateGraph] = None,
+    *,
+    min_cell_area_m2: float = 0.15,
+    min_cell_volume_m2rad: float = 0.05,
+    min_edge_measure: float = 0.02,
 ) -> GraphComparisonReport:
     """Compare reconstructed StateGraph against GT StateGraph (view-level P/R/F1 + weighted coverage)."""
     if isinstance(gt, GTStateGraph):
@@ -675,6 +719,43 @@ def compare_state_graphs(
     spurious_vis_edges = [_edge_record(*rec_edges[k]) for k in rec_vis - gt_ek]
     spurious_rel_edges = [_edge_record(*rec_edges[k]) for k in rec_rel - gt_ek]
 
+    # Significant (macro-state) GT filtering: excludes microscopic sliver cells
+    # while keeping precision computed against full GT (real FPs still penalize F1!).
+    sig_gt_vk: set[tuple] = set()
+    for vk, vw in gt_views.items():
+        if not vw.visible or gt_meta is None:
+            sig_gt_vk.add(vk)
+        elif (
+            gt_area_by_vk.get(vk, 0.0) >= float(min_cell_area_m2)
+            and gt_vol_by_vk.get(vk, 0.0) >= float(min_cell_volume_m2rad)
+        ):
+            sig_gt_vk.add(vk)
+
+    sig_nodes_found = len(sig_gt_vk & rec_vk)
+    sig_node_recall = (sig_nodes_found / len(sig_gt_vk)) if sig_gt_vk else 1.0
+    sig_node_f1 = (2.0 * np_ * sig_node_recall / (np_ + sig_node_recall)) if (np_ + sig_node_recall) > 0.0 else 0.0
+
+    sig_gt_ek: set[frozenset[tuple]] = set()
+    sig_gt_vis: set[frozenset[tuple]] = set()
+    sig_gt_rel: set[frozenset[tuple]] = set()
+    for ek, (vu, vv, cat) in gt_edges.items():
+        uk, vk = vu.canonical_key(), vv.canonical_key()
+        if uk not in sig_gt_vk or vk not in sig_gt_vk:
+            continue
+        if gt_meta is not None and gt_edge_meas and gt_edge_meas.get(ek, 0.0) < float(min_edge_measure):
+            continue
+        sig_gt_ek.add(ek)
+        if cat == "visibility":
+            sig_gt_vis.add(ek)
+        elif cat == "relation":
+            sig_gt_rel.add(ek)
+
+    sig_edges_found = len(sig_gt_ek & rec_ek)
+    sig_edge_recall = (sig_edges_found / len(sig_gt_ek)) if sig_gt_ek else 1.0
+    sig_edge_f1 = (2.0 * ep_ * sig_edge_recall / (ep_ + sig_edge_recall)) if (ep_ + sig_edge_recall) > 0.0 else 0.0
+    sig_vis_edge_recall = (len(sig_gt_vis & rec_ek) / len(sig_gt_vis)) if sig_gt_vis else 1.0
+    sig_rel_edge_recall = (len(sig_gt_rel & rec_ek) / len(sig_gt_rel)) if sig_gt_rel else 1.0
+
     return GraphComparisonReport(
         gt_nodes=len(gt_vk),
         recon_nodes=len(rec_vk),
@@ -712,4 +793,16 @@ def compare_state_graphs(
         missing_nodes_area_share=max(0.0, 1.0 - w_node_area_rec),
         missing_nodes_volume_share=max(0.0, 1.0 - w_node_vol_rec),
         missing_edges_measure_share=max(0.0, 1.0 - w_edge_rec),
+        sig_min_area_m2=float(min_cell_area_m2),
+        sig_min_volume_m2rad=float(min_cell_volume_m2rad),
+        sig_gt_nodes=len(sig_gt_vk),
+        sig_nodes_found=sig_nodes_found,
+        sig_node_recall=sig_node_recall,
+        sig_node_f1=sig_node_f1,
+        sig_gt_edges=len(sig_gt_ek),
+        sig_edges_found=sig_edges_found,
+        sig_edge_recall=sig_edge_recall,
+        sig_edge_f1=sig_edge_f1,
+        sig_vis_edge_recall=sig_vis_edge_recall,
+        sig_rel_edge_recall=sig_rel_edge_recall,
     )
