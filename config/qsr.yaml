@@ -1,0 +1,35 @@
+# Semantic States v4 — QSR Combinatorics, Nyquist Threshold, Cache & Stratified Salience
+nyquist:
+  r_nyquist: 0.30
+  degeneracy_tol: 1.0e-4        # 0.1 mm: removes rounding slivers (equilateral_3 ~3.1e-5 m), keeps cocircular_4 (~1.08e-3 m)
+  collinear_tol: 1.0e-6
+  cocircular_tol_m: 0.02
+  cocircular_angle_tol_deg: 1.0
+
+cache:
+  arrangement_max: 48
+  salience_max: 64
+  max_arrangement_landmarks: 10
+
+salience:
+  keep_all_presence: true       # Tier 0 ALWAYS keeps all visible objects in V(x) (no hard Top-K drop)
+  k_left: 6                     # Tier 1: max objects participating in left_of (null = all)
+  k_front: 4                    # Tier 2: max objects participating in in_front_of (<= k_left, degraded first)
+  min_depth_margin_m: 0.15      # Suppress marginal |rho_a - rho_b| depth pairs
+  min_bearing_margin_rad: 0.02  # Suppress marginal |bearing_a - bearing_b| lateral pairs
+  weight_proximity: 0.55
+  weight_centrality: 0.25
+  weight_clearance: 0.20
+  tier1_score_threshold: 0.0
+  tier2_score_threshold: 0.0
+
+smc:
+  num_particles: 400
+  n_eff_ratio: 0.35
+  eps_left: 0.03
+  eps_front: 0.15
+
+probing:
+  tau_stop: 0.02
+  rho_cert: 0.5
+  rho_fail: 3.0

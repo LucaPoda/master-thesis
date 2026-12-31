@@ -1,0 +1,157 @@
+# Semantic States v4 — Unified scenario presets and procedural generator rules
+default_obstacle_radius: 0.22
+extra_wall_margin: 0.50
+wall_margin_frac: 0.72
+ensure_visible_360: true
+start_margin: 0.80
+
+gt_filter:
+  min_cell_area_m2: 0.15
+  min_cell_volume_m2rad: 0.05
+
+default_procedural:
+  r_min: 0.85
+  r_max: 5.0
+  alpha_deg: 45.0
+  r_obj: 0.25
+  start_y_small: -2.4
+  start_y_large: -3.0
+  span_small: 2.3
+  span_large: 3.2
+
+panda3d_maps:
+  "2obj": config/maps/room_2obj.yaml
+  "3obj": config/maps/room_3obj.yaml
+
+presets:
+  "2obj":
+    label: "2 Objects (Baseline)"
+    world:
+      A: [-0.9, 0.3]
+      B: [0.9, 0.9]
+    radii:
+      A: 0.25
+      B: 0.25
+    sensor:
+      r_min: 1.0
+      r_max: 4.2
+      alpha_deg: 45.0
+    start_pose: [0.0, -1.8, 0.0]
+
+  "3obj":
+    label: "3 Objects (Baseline)"
+    world:
+      A: [-1.2, 0.2]
+      B: [1.0, 1.1]
+      C: [0.1, -0.6]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 4.5
+      alpha_deg: 45.0
+    start_pose: [0.0, -2.5, 0.0]
+
+  "worked_n3":
+    label: "n=3 Worked Scalene Acute (AC < AB < BC)"
+    world:
+      A: [0.0, 0.0]
+      B: [4.0, 0.0]
+      C: [1.0, 3.0]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 7.5
+      alpha_deg: 45.0
+    start_pose: [2.0, -2.0, 1.5708]
+
+  "obtuse_3":
+    label: "n=3 Obtuse Triangle"
+    world:
+      A: [0.0, 0.0]
+      B: [4.0, 0.0]
+      C: [1.0, 1.0]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 7.0
+      alpha_deg: 45.0
+    start_pose: [2.0, -2.2, 1.5708]
+
+  "equilateral_3":
+    label: "n=3 Equilateral (Degenerate)"
+    world:
+      A: [-1.5, -0.866]
+      B: [1.5, -0.866]
+      C: [0.0, 1.732]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 5.5
+      alpha_deg: 45.0
+    start_pose: [0.0, -3.0, 1.5708]
+
+  "convex_4":
+    label: "n=4 Convex Quadrilateral (14 outer orders)"
+    world:
+      A: [-1.5, -1.0]
+      B: [1.6, -1.2]
+      C: [1.4, 1.4]
+      D: [-1.2, 1.6]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+      D: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 6.5
+      alpha_deg: 45.0
+    start_pose: [0.0, -3.4, 1.5708]
+
+  "interior_4":
+    label: "n=4 Interior Point (12 outer orders)"
+    world:
+      A: [-1.8, -1.2]
+      B: [1.8, -1.2]
+      C: [0.0, 1.9]
+      D: [0.15, -0.15]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+      D: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 6.5
+      alpha_deg: 45.0
+    start_pose: [0.0, -3.4, 1.5708]
+
+  "cocircular_4":
+    label: "n=4 Near-Cocircular (Delaunay Flip)"
+    world:
+      A: [-1.6, -0.6]
+      B: [1.6, -0.6]
+      C: [1.1, 1.4]
+      D: [-1.05, 1.43]
+    radii:
+      A: 0.22
+      B: 0.22
+      C: 0.22
+      D: 0.22
+    sensor:
+      r_min: 0.8
+      r_max: 6.5
+      alpha_deg: 45.0
+    start_pose: [0.0, -3.2, 1.5708]

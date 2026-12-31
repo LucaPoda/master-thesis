@@ -16,14 +16,12 @@ from v3.adapters.panda3d_env import (
 )
 from v3.agent import SemanticAgent
 from v3.controllers import CLFCBFCellController
-from v3.demo_runner import main as demo_main
 from v3.explorer import ActiveFrontierExplorer
 from v3.gt_graph import build_reachable_gt_graph, compare_state_graphs
 from v3.planner import SymbolicNavigator
 from v3.se2_cells import SE2CellModel
 from v3.sensors.oracle import OracleQualitativeSensor
 from v3.types import LEFT_OF, Pose2D, VelocityCmd, View
-from v3.visualizer_bridge import V3VisualizerBridge
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 MAP_2OBJ = ROOT_DIR / "config" / "v3_room_2obj.yaml"
@@ -166,46 +164,3 @@ def test_panda3d_occlusion_3d_paradox_diagnostic():
     )
     assert has_r2_no_occ, "Expected direct R2 left_of edge with occlusion_3d=False"
     assert not has_r2_occ, "Expected rear object dropout to replace direct R2 edge with occlusion_3d=True"
-
-
-def test_visualizer_bridge_and_demo_runner_cli(tmp_path: Path):
-    out_2d = tmp_path / "run_2d"
-    rc_2d = demo_main(
-        [
-            "--backend", "2d",
-            "--scenario", "2obj",
-            "--explorer", "active_frontier",
-            "--controller", "clf_cbf",
-            "--output-dir", str(out_2d),
-        ]
-    )
-    assert rc_2d == 0
-    for fname in ("state_graph.json", "gt_comparison.json", "telemetry.jsonl", "summary.json"):
-        assert (out_2d / fname).exists(), f"Missing {fname} from 2D CLI run"
-
-    out_p3d = tmp_path / "run_p3d"
-    rc_p3d = demo_main(
-        [
-            "--backend", "panda3d",
-            "--scenario", "2obj",
-            "--explorer", "active_frontier",
-            "--controller", "clf_cbf",
-            "--headless",
-            "--output-dir", str(out_p3d),
-        ]
-    )
-    assert rc_p3d == 0
-    summary = json.loads((out_p3d / "summary.json").read_text(encoding="utf-8"))
-    assert summary["collisions"] == 0
-
-    # Verify Vis.js bridge serialization styling
-    with Panda3DEnv(MAP_2OBJ, headless=True, use_graphics=False) as env:
-        agent = SemanticAgent(env, OracleQualitativeSensor(env))
-        ActiveFrontierExplorer(r_min_est=1.0, r_max_est=4.2, probe_reach=3.0).explore(agent)
-        bridge = V3VisualizerBridge(agent.graph, agent=agent, start_server=False)
-        payload = json.loads(bridge.serialize_graph())
-        assert len(payload["nodes"]) == 7
-        edge_colors = {e["color"] for e in payload["edges"]}
-        assert "#C8102E" in edge_colors
-        assert "#333333" in edge_colors
-        assert "telemetry" in payload

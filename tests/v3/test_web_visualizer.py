@@ -439,7 +439,7 @@ def test_sandbox_http_endpoints_isolated_motion():
 
 
 def test_scenarios_generator_2_to_10_and_touching_cluster():
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     for n in range(2, 11):
         for layout in ("default", "random", "touching_cluster"):
@@ -571,7 +571,7 @@ def test_web_api_gradient_walls_and_4obj_touching_cluster():
 
 
 def test_sandbox_complete_graph_partition_gradient_and_transition():
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     mgr = SimulationSessionManager()
     app = create_app(session_manager=mgr)

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Semantic States v4 — QSR Active Exploration Lab</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Semantic States <span class="ver">v4</span></h1>
+        <p class="subtitle">IDRA Lab · ROS REP-103 · Laboratori Locali QSR</p>
+      </div>
+    </div>
+    <div id="header-ws-wrap" class="header-meta hidden">
+      <span id="proto-badge" class="badge badge-navy">v4.0-ros-ready</span>
+      <span id="ws-badge" class="badge badge-slate">WS: idle</span>
+    </div>
+  </header>
+
+  <nav class="tab-bar" role="tablist" aria-label="Workspace Tabs">
+    <button class="tab-btn active" data-tab="1" role="tab" aria-selected="true">1 · SE(2), Cono &amp; Fibra S¹</button>
+    <button class="tab-btn" data-tab="2" role="tab" aria-selected="false">2 · Muri &amp; Controllo</button>
+    <button class="tab-btn" data-tab="3" role="tab" aria-selected="false">3 · Combinatoria &amp; Nyquist</button>
+    <button class="tab-btn" data-tab="4" role="tab" aria-selected="false">4 · Inferenza V1–V5</button>
+    <button class="tab-btn" data-tab="5" role="tab" aria-selected="false">5 · Active Probe &amp; BALD</button>
+    <button class="tab-btn" data-tab="6" role="tab" aria-selected="false">6 · Live | Sim | Replay</button>
+    <button class="tab-btn" data-tab="7" role="tab" aria-selected="false">7 · Benchmark &amp; Ablation</button>
+  </nav>
+
+  <main id="app-main" class="app-main">
+    <section id="tab-1" class="tab-panel active"></section>
+    <section id="tab-placeholder" class="tab-panel"></section>
+  </main>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

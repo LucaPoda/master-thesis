@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "semantic-states"
+version = "4.0.0a0"
+description = "Qualitative Spatial Reasoning & Active Exploration over SE(2) Semantic States"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pyyaml>=6.0",
+    "fastapi>=0.100",
+    "uvicorn>=0.23",
+]
+
+[project.optional-dependencies]
+panda3d = ["panda3d>=1.10"]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+semantic-states = "semantic_states.cli.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["semantic_states*"]

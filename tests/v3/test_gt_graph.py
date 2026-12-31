@@ -108,7 +108,7 @@ def test_compare_state_graphs_exact_prf1_and_breakdown():
 
 
 def test_gt_graph_supports_8_and_10_objects_no_overflow_and_reports_unreachable():
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     for n in (8, 10):
         sc = generate_2d_scenario(n_objects=n, layout="touching_cluster", seed=1)
@@ -272,7 +272,7 @@ def test_exact_gt_obstacles_circle_and_box_unreachable_pocket():
 
 def test_exact_gt_10_objects_default_and_touching_cluster_fast_and_exact():
     import time
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     s_def = generate_2d_scenario(n_objects=10, layout="default", seed=0)
     b_def = s_def["room_bounds"]
@@ -314,7 +314,7 @@ def test_exact_gt_10_objects_default_and_touching_cluster_fast_and_exact():
 
 
 def test_grid_fallback_unreachable_count_not_inflated_by_min_component():
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     sc = generate_2d_scenario(n_objects=10, layout="default", seed=0)
     b = sc["room_bounds"]

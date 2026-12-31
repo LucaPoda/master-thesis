@@ -210,7 +210,7 @@ def _wide_room_bounds(world: dict[str, tuple[float, float]], start_pose: Pose2D,
 
 
 def test_far_start_empty_space_recovery_2obj_and_4obj():
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     # 2obj random seed=0 starts outside sensor range of both objects (0 seen initially)
     sc2 = generate_2d_scenario(n_objects=2, layout="random", seed=0)
@@ -291,7 +291,7 @@ def test_far_start_empty_space_recovery_2obj_and_4obj():
 
 
 def test_topometric_nbv_5obj_high_completeness_low_collisions():
-    from v3.web.scenarios import generate_2d_scenario
+    from v3.scenarios import generate_2d_scenario
 
     sc5 = generate_2d_scenario(n_objects=5, layout="default", seed=0)
     cfg5 = sc5["sensor_config"]

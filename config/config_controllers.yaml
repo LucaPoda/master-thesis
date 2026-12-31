@@ -1,6 +1,0 @@
-max_speed: 10.0
-mouse_sensitivity: 0.2
-move_speed: 3.0                 # Shared autonomous linear speed (m/s) for TrajectoryController & ActiveExplorationController
-turn_speed: 90.0                # Shared autonomous rotational speed (deg/s)
-telemetry:
-  logging_rate_hz: 10.0

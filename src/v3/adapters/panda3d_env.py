@@ -14,7 +14,7 @@ from typing import Mapping, Optional, Sequence
 import numpy as np
 import yaml
 
-from core_types import MovementCommand
+from semantic_states.adapters._panda3d_runtime import MovementCommand, WorldState, make_graphic_engine
 from v3.config import RangeSensorCfg
 from v3.ports import Obstacle, OccluderAABB3D
 from v3.range_sensor import raycast_2d_scan
@@ -28,7 +28,6 @@ from v3.types import (
     VelocityCmd,
     wrap_angle,
 )
-from world_state import WorldState
 
 _CAMERA_Z_OFFSET = 0.10
 
@@ -124,15 +123,13 @@ class Panda3DEnv:
 
         self.graphic_engine = None
         if self._use_graphics:
-            from graphic_engine import GraphicEngine
-
             view_cfg = {"window_title": f"Semantic States v3.0 — {self.map_path.stem}", "global_fov": 120.0}
             sensor_cfg = {
                 "fov_horizontal": math.degrees(2.0 * self._sensor_config.alpha),
                 "fov_vertical": 60.0,
                 "max_range": self._sensor_config.r_max,
             }
-            self.graphic_engine = GraphicEngine(view_cfg, sensor_cfg, headless=self._headless)
+            self.graphic_engine = make_graphic_engine(view_cfg, sensor_cfg, headless=self._headless)
             self.graphic_engine.initialize_world_graphics(self.world_state.objects)
             self.graphic_engine.sync_collision_traverser(self.world_state.agent)
             self.graphic_engine.update_render(self.world_state.agent, {})
